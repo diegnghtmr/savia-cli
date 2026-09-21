@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { problemHandler, startFakeApi } from "../support/fake-api.mjs";
+import { delayedHandler, problemHandler, startFakeApi } from "../support/fake-api.mjs";
 
 const cli = new URL("../../dist/cli.mjs", import.meta.url);
 const TOKEN = `svt_${"a".repeat(43)}`;
@@ -286,4 +286,112 @@ test("auth-status:read-does-not-print-the-fallback-warning", () =>
     const result = spawnSync(process.execPath, [cli.pathname, "auth", "status"], { encoding: "utf8", env });
     assert.equal(result.status, 3);
     assert.equal(result.stderr, "Error: not logged in or token expired — run 'savia auth login'.\n");
+  }));
+
+// T3 corrective fix (item 7): a non-ISO-8601 expiresAt must be rejected as a
+// corrupt credential at read time, never silently treated as "not expired"
+// (Date.parse("not-a-date") is NaN, and NaN <= Date.now() is false).
+test("auth-status:non-iso-8601-expires-at-is-a-clear-corrupt-credential-error", () =>
+  withTempDir((dir) => {
+    seedCredential(dir, "http://127.0.0.1:1", { token: TOKEN, expiresAt: "not-a-date", scopes: [] });
+    const result = runSync(["auth", "status"], { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: "http://127.0.0.1:1" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(
+      result.stderr,
+      /^Error: could not read credentials file at .+: entry for .+ has an invalid expiresAt\n$/,
+    );
+  }));
+
+// T3 corrective fix (item 11): a corrupt entry for the current account is a
+// clear error naming that account, distinct from the file being unreadable.
+test("auth-status:corrupt-entry-for-the-current-account-is-a-clear-error", () =>
+  withTempDir((dir) => {
+    seedCredential(dir, "http://127.0.0.1:1", {
+      token: "not-a-token",
+      expiresAt: "2999-01-01T00:00:00.000Z",
+      scopes: [],
+    });
+    const result = runSync(["auth", "status"], { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: "http://127.0.0.1:1" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Error: could not read credentials file at .+: entry for .+ has an invalid token\n$/);
+  }));
+
+// T3 corrective fix (item 11): a corrupt entry for a *different* account must
+// never block reading the current, well-formed account.
+test("auth-status:another-accounts-corrupt-entry-does-not-block-reading-the-current-account", async () => {
+  await withTempDir(async (dir) => {
+    const fakeApi = await startFakeApi(meHandler(TOKEN, PROFILE));
+    try {
+      writeFileSync(
+        join(dir, "credentials.json"),
+        `${JSON.stringify({
+          [fakeApi.baseUrl]: { token: TOKEN, expiresAt: "2999-01-01T00:00:00.000Z", scopes: [] },
+          "https://other.savia.internal": { token: "corrupt" },
+        })}\n`,
+        { mode: 0o600 },
+      );
+      const result = await runAsync(["auth", "status"], { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: fakeApi.baseUrl });
+      assert.equal(result.status, 0);
+    } finally {
+      await fakeApi.close();
+    }
+  });
+});
+
+// T3 corrective fix (item 8): `savia auth status` must honor
+// SAVIA_API_TIMEOUT_MS exactly like `api ping` does (shared resolver).
+test("auth-status:timeout-env-out-of-range-rejected", async () => {
+  await withTempDir(async (dir) => {
+    for (const raw of ["0", "-100", "NaN", "abc", "999999999", "1.5"]) {
+      const result = await runAsync(["auth", "status"], {
+        SAVIA_CONFIG_DIR: dir,
+        SAVIA_API_URL: "http://127.0.0.1:1",
+        SAVIA_API_TIMEOUT_MS: raw,
+        SAVIA_TOKEN: TOKEN,
+      });
+      assert.equal(result.status, 1, raw);
+      assert.equal(result.stdout, "", raw);
+      assert.equal(
+        result.stderr,
+        `Error: SAVIA_API_TIMEOUT_MS must be an integer between 1 and 300000 (inclusive), got: ${JSON.stringify(raw)}\n`,
+        raw,
+      );
+    }
+  });
+});
+
+test("auth-status:times-out", async () => {
+  await withTempDir(async (dir) => {
+    const fakeApi = await startFakeApi(delayedHandler(200, meHandler(TOKEN, PROFILE)));
+    try {
+      const result = await runAsync(["auth", "status"], {
+        SAVIA_CONFIG_DIR: dir,
+        SAVIA_API_URL: fakeApi.baseUrl,
+        SAVIA_API_TIMEOUT_MS: "50",
+        SAVIA_TOKEN: TOKEN,
+      });
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.equal(result.stderr, "Error: request to the Savia API timed out after 50ms\n");
+    } finally {
+      await fakeApi.close();
+    }
+  });
+});
+
+// NOT a defect: src/http/base-url.mts already refuses non-loopback plain
+// http. This proves `auth status` refuses it before any network call is
+// made, so the token is never sent.
+test("auth-status:refuses-non-loopback-plain-http-without-sending-the-token", () =>
+  withTempDir((dir) => {
+    const result = runSync(["auth", "status"], {
+      SAVIA_CONFIG_DIR: dir,
+      SAVIA_API_URL: "http://example.savia.internal",
+      SAVIA_TOKEN: TOKEN,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /^Error: SAVIA_API_URL must use https unless the host is loopback/);
+    assert.equal(result.stderr.includes(TOKEN), false);
   }));
