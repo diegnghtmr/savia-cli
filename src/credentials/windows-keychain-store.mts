@@ -1,6 +1,7 @@
+import { KeychainCommandError } from "./errors.mjs";
 import { runProcess } from "./process-runner.mjs";
 import type { CredentialStore } from "./store.mjs";
-import { parseStoredCredential, type StoredCredential } from "./token.mjs";
+import { parseStoredCredentialRecord, type StoredCredential } from "./token.mjs";
 
 /**
  * Windows Credential Manager (a "Generic" credential), driven through a
@@ -13,11 +14,11 @@ import { parseStoredCredential, type StoredCredential } from "./token.mjs";
  * same convention as the Linux backend -- is written only to the child's
  * stdin, never to argv or an environment variable.
  *
- * UNVERIFIED IN CI: this repository's CI runs on Linux only (see OPEN
- * ISSUES in the T3 final report), so this script has not been executed
- * against a real Windows Credential Manager. The CREDENTIAL struct layout
- * and P/Invoke signatures follow the standard, long-stable Win32 API shape;
- * manual verification on Windows is recommended before relying on it.
+ * UNVERIFIED IN CI: this repository's CI runs on Linux only, so this script
+ * has not been executed against a real Windows Credential Manager. The
+ * CREDENTIAL struct layout and P/Invoke signatures follow the standard,
+ * long-stable Win32 API shape; manual verification on Windows is
+ * recommended before relying on it in production.
  */
 const SCRIPT = `
 $ErrorActionPreference = 'Stop'
@@ -84,7 +85,12 @@ switch ($Action) {
   'get' {
     $ptr = [IntPtr]::Zero
     if (-not [SaviaCliCred]::CredRead($Target, $CRED_TYPE_GENERIC, 0, [ref]$ptr)) {
-      exit 1
+      $lastError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+      if ($lastError -eq $ERROR_NOT_FOUND) {
+        exit 1
+      }
+      Write-Error "CredRead failed with error $lastError"
+      exit 2
     }
     try {
       $cred = [Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][SaviaCliCred+CREDENTIAL])
@@ -111,35 +117,62 @@ switch ($Action) {
 }
 `;
 
-function run(action: "set" | "get" | "delete", account: string, env: NodeJS.ProcessEnv, stdin?: string) {
-  return runProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SCRIPT], {
+const STORE_NAME = "Windows Credential Manager";
+// The script's own exit convention (see the `get`/`delete` PowerShell
+// branches above): 0 is success, 1 is "no matching credential" for `get`
+// and `delete` alike, and anything else (2 for `get`, 1 for `set`/`delete`
+// paired with a Write-Error) is a genuine failure.
+const NOT_FOUND_EXIT_STATUS = 1;
+
+function fail(action: string, detail: string): never {
+  throw new KeychainCommandError(STORE_NAME, action, detail);
+}
+
+function commandFailureDetail(status: number, stderr: string): string {
+  const trimmed = stderr.trim();
+  return trimmed.length > 0 ? `exit ${status}: ${trimmed}` : `exit ${status}`;
+}
+
+function run(
+  executable: string,
+  action: "set" | "get" | "delete",
+  account: string,
+  env: NodeJS.ProcessEnv,
+  stdin?: string,
+) {
+  return runProcess(executable, ["-NoProfile", "-NonInteractive", "-Command", SCRIPT], {
     env: { ...env, SAVIA_CRED_ACTION: action, SAVIA_CRED_ACCOUNT: account },
     stdin,
   });
 }
 
-export function createWindowsKeychainStore(env: NodeJS.ProcessEnv): CredentialStore {
+/**
+ * `executable` is the PowerShell binary name that src/credentials/resolve-store.mts
+ * actually found on PATH (`powershell.exe`, `pwsh.exe`, or `pwsh`) -- this
+ * backend must spawn that exact name, never a different one it merely
+ * detected as a stand-in (item 4).
+ */
+export function createWindowsKeychainStore(env: NodeJS.ProcessEnv, executable: string): CredentialStore {
   return {
     name: "keychain (Windows Credential Manager)",
     async get(account) {
-      const result = await run("get", account, env);
-      if (result.status !== 0 || result.stdout.length === 0) return undefined;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(result.stdout);
-      } catch {
-        return undefined;
-      }
-      return parseStoredCredential(parsed);
+      const result = await run(executable, "get", account, env);
+      if (result.status === NOT_FOUND_EXIT_STATUS) return undefined;
+      if (result.status !== 0) fail("get", commandFailureDetail(result.status, result.stderr));
+      return parseStoredCredentialRecord(result.stdout, (reason) =>
+        fail("get", `stored record is corrupt (${reason})`),
+      );
     },
     async set(account, credential: StoredCredential) {
-      const result = await run("set", account, env, JSON.stringify(credential));
-      if (result.status !== 0) {
-        throw new Error(`Windows Credential Manager store failed (exit ${result.status}): ${result.stderr.trim()}`);
-      }
+      const result = await run(executable, "set", account, env, JSON.stringify(credential));
+      if (result.status !== 0) fail("set", commandFailureDetail(result.status, result.stderr));
     },
     async delete(account) {
-      await run("delete", account, env);
+      const result = await run(executable, "delete", account, env);
+      // The script's `delete` branch already exits 0 both when it removed a
+      // credential and when none existed (ERROR_NOT_FOUND); only another
+      // exit status here is a genuine failure.
+      if (result.status !== 0) fail("delete", commandFailureDetail(result.status, result.stderr));
     },
   };
 }

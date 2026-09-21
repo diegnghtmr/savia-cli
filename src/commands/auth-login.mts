@@ -1,19 +1,12 @@
 import type { CommandResult } from "../command-result.mjs";
-import {
-  CredentialDirectoryError,
-  CredentialReadError,
-  InvalidCredentialStoreOverrideError,
-  KeychainUnavailableError,
-} from "../credentials/errors.mjs";
 import { resolveCredentialStore } from "../credentials/resolve-store.mjs";
 import { accountKeyFor } from "../credentials/store.mjs";
 import type { StoredCredential } from "../credentials/token.mjs";
-import { ConfigDirectoryError, ConfigReadError, getConfigValue } from "../config/store.mjs";
-import { InvalidBaseUrlError, resolveEffectiveBaseUrl } from "../http/base-url.mjs";
+import { getConfigValue } from "../config/store.mjs";
+import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { postJson } from "../http/client.mjs";
 import { ApiProblemError, RateLimitedError } from "../http/errors.mjs";
-import { formatHttpError } from "../http/format-error.mjs";
-import { InvalidTimeoutError } from "../http/timeout.mjs";
+import { formatCliError } from "../http/format-error.mjs";
 import { DEFAULT_LOGIN_SCOPES, InvalidScopeError, assertCliScope } from "../scopes.mjs";
 
 // Identifies this CLI to the device-authorization flow (CliDeviceAuthorizationRequest.clientId
@@ -122,19 +115,7 @@ function parseArgs(args: string[]): { scopes: string[] } | { error: string } {
 function formatError(error: unknown): string {
   if (error instanceof InvalidScopeError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidPollIntervalOverrideError) return `Error: ${error.message}\n`;
-  if (error instanceof InvalidBaseUrlError) return `Error: ${error.message}\n`;
-  if (error instanceof InvalidTimeoutError) return `Error: ${error.message}\n`;
-  if (error instanceof ConfigReadError) return `Error: ${error.message}\n`;
-  if (error instanceof ConfigDirectoryError) return `Error: ${error.message}\n`;
-  if (error instanceof CredentialReadError) return `Error: ${error.message}\n`;
-  if (error instanceof CredentialDirectoryError) return `Error: ${error.message}\n`;
-  if (error instanceof InvalidCredentialStoreOverrideError) return `Error: ${error.message}\n`;
-  if (error instanceof KeychainUnavailableError) return `Error: ${error.message}\n`;
-  if (error instanceof RateLimitedError) {
-    return `Error: the Savia API is rate limiting this client; retry after ${Math.ceil(error.retryAfterMs / 1000)}s.\n`;
-  }
-  if (error instanceof ApiProblemError) return `Error: ${error.message}\n`;
-  return formatHttpError(error) ?? "Error: internal failure.\n";
+  return formatCliError(error) ?? "Error: internal failure.\n";
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

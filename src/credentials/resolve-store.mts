@@ -35,11 +35,31 @@ export interface ResolvedCredentialStore {
  * (never stdin) and otherwise requires the secret as a literal argument,
  * which `ps` on the same machine can read -- both confirmed by real-world
  * bug reports (e.g. https://github.com/tnduyh5/agy-tools/issues/1 and
- * https://github.com/edouard-claude/penelope/issues/95). Per the brief,
- * macOS therefore always falls back to the file backend; see DESIGN NOTES
- * in the final report for the `security -i` batch-mode alternative
- * considered and deferred.
+ * https://github.com/edouard-claude/penelope/issues/95). macOS therefore
+ * always falls back to the file backend. A `security -i` batch-mode
+ * invocation (reading commands from stdin) was considered as a way around
+ * this, but it still needs an `add-generic-password -w <secret>` command
+ * line fed in, so the secret would only move from this process's argv to
+ * that stdin-fed command text -- it was deferred rather than adopted.
  */
+const WINDOWS_POWERSHELL_CANDIDATES = ["powershell.exe", "pwsh.exe", "pwsh"] as const;
+
+/**
+ * Detects which PowerShell executable name is actually on PATH, in the
+ * order given by WINDOWS_POWERSHELL_CANDIDATES. Returns that exact name --
+ * never a fixed default -- so the caller spawns the same executable it just
+ * detected (item 4): accepting `pwsh`/`pwsh.exe` here but always spawning
+ * `powershell.exe` would make the backend fail with a "not found" error on
+ * a PowerShell-only-as-pwsh machine even though detection said a keychain
+ * backend was available.
+ */
+async function detectWindowsPowerShellExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  for (const candidate of WINDOWS_POWERSHELL_CANDIDATES) {
+    if (await commandExistsOnPath(candidate, env)) return candidate;
+  }
+  return undefined;
+}
+
 export async function resolveCredentialStore(
   options: ResolveCredentialStoreOptions = {},
 ): Promise<ResolvedCredentialStore> {
@@ -63,11 +83,8 @@ export async function resolveCredentialStore(
   }
 
   if (platform === "win32") {
-    const available =
-      (await commandExistsOnPath("powershell.exe", env)) ||
-      (await commandExistsOnPath("pwsh.exe", env)) ||
-      (await commandExistsOnPath("pwsh", env));
-    if (available) return { store: createWindowsKeychainStore(env) };
+    const executable = await detectWindowsPowerShellExecutable(env);
+    if (executable !== undefined) return { store: createWindowsKeychainStore(env, executable) };
     if (override === "keychain") throw new KeychainUnavailableError("PowerShell was not found on PATH");
     return { store: fileStore, fallbackWarning: "no PowerShell was found on PATH" };
   }

@@ -131,8 +131,9 @@ backend is chosen at runtime and never depends on an npm package:
 - **Fallback (any platform)** — an unencrypted `credentials.json` file next
   to `config.json` (same directory, `0600`, atomic write). Used whenever no
   OS keychain tool is available; a `Warning: ...` line is printed to stderr
-  the first time a command writes to it that way (never on a read, and
-  never when the file backend was chosen explicitly).
+  the first time a command *stores* a token that way (never on a read,
+  never on `auth logout` -- deleting a credential never stores anything
+  unencrypted -- and never when the file backend was chosen explicitly).
 
 `SAVIA_CREDENTIAL_STORE=keychain|file` overrides backend selection.
 `keychain` fails clearly if no keychain backend exists on this platform

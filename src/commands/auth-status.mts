@@ -7,7 +7,8 @@ import { isValidCliToken, type StoredCredential } from "../credentials/token.mjs
 import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { getJsonWithAuth } from "../http/client.mjs";
 import { NotAuthenticatedError } from "../http/errors.mjs";
-import { formatHttpError } from "../http/format-error.mjs";
+import { formatCliError } from "../http/format-error.mjs";
+import { resolveTimeoutMs } from "../http/timeout.mjs";
 
 interface UserProfile {
   id: string;
@@ -41,7 +42,7 @@ function isUserProfile(value: unknown): value is UserProfile {
 }
 
 function formatError(error: unknown): string {
-  return formatHttpError(error) ?? "Error: internal failure.\n";
+  return formatCliError(error) ?? "Error: internal failure.\n";
 }
 
 function notAuthenticated(): CommandResult {
@@ -61,12 +62,14 @@ interface ResolvedToken {
 /**
  * Resolves the token to use, per D4's precedence: SAVIA_TOKEN (never
  * persisted, always wins) beats a stored credential for the current API
- * base URL. Returns undefined when neither is present.
+ * base URL. Returns undefined when neither is present. An invalid
+ * SAVIA_TOKEN throws InvalidTokenError directly (item 13) instead of a
+ * string sentinel the caller had to remember to check for.
  */
-async function resolveToken(baseUrl: URL): Promise<ResolvedToken | undefined | "invalid-env-token"> {
+async function resolveToken(baseUrl: URL): Promise<ResolvedToken | undefined> {
   const envToken = process.env.SAVIA_TOKEN;
   if (envToken !== undefined) {
-    if (!isValidCliToken(envToken)) return "invalid-env-token";
+    if (!isValidCliToken(envToken)) throw new InvalidTokenError("SAVIA_TOKEN");
     return { token: envToken, storeName: "env (SAVIA_TOKEN)" };
   }
 
@@ -86,16 +89,16 @@ async function resolveToken(baseUrl: URL): Promise<ResolvedToken | undefined | "
  */
 export async function runAuthStatus(): Promise<CommandResult> {
   try {
+    const timeoutMs = resolveTimeoutMs(process.env);
     const baseUrl = await resolveEffectiveBaseUrl(process.env, () => getConfigValue("api_url"));
 
     const resolved = await resolveToken(baseUrl);
-    if (resolved === "invalid-env-token") throw new InvalidTokenError("SAVIA_TOKEN");
     if (resolved === undefined) return notAuthenticated();
 
     const { token, storeName, credential } = resolved;
     if (credential !== undefined && Date.parse(credential.expiresAt) <= Date.now()) return expired();
 
-    const profile = await getJsonWithAuth<unknown>(baseUrl, "/v1/me", token);
+    const profile = await getJsonWithAuth<unknown>(baseUrl, "/v1/me", token, { timeoutMs });
     if (!isUserProfile(profile)) throw new Error("the Savia API returned an unexpected /v1/me response");
 
     const lines = ["status: authenticated", `store: ${storeName}`, `api_url: ${baseUrl.origin}`];

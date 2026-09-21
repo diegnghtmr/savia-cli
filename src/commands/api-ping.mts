@@ -3,7 +3,7 @@ import { getConfigValue } from "../config/store.mjs";
 import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { getJson } from "../http/client.mjs";
 import { UnexpectedResponseError } from "../http/errors.mjs";
-import { formatHttpError } from "../http/format-error.mjs";
+import { formatCliError } from "../http/format-error.mjs";
 import { resolveTimeoutMs } from "../http/timeout.mjs";
 
 interface HealthResponse {
@@ -27,7 +27,7 @@ function isHealthResponse(value: unknown): value is HealthResponse {
 }
 
 function formatError(error: unknown): string {
-  return formatHttpError(error) ?? "Error: internal failure.\n";
+  return formatCliError(error) ?? "Error: internal failure.\n";
 }
 
 /** Checks API connectivity via GET /health and reports the result. */
