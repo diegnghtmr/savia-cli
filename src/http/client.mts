@@ -1,5 +1,12 @@
 import { getVersion } from "../version.mjs";
-import { NetworkError, TimeoutError, UnexpectedResponseError, parseProblemDetails } from "./errors.mjs";
+import {
+  ApiProblemError,
+  NetworkError,
+  NotAuthenticatedError,
+  TimeoutError,
+  UnexpectedResponseError,
+  parseProblemDetails,
+} from "./errors.mjs";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -11,6 +18,12 @@ export interface RequestOptions {
    * SAVIA_API_TIMEOUT_MS environment variable read by each command.
    */
   timeoutMs?: number;
+  /**
+   * Extra request headers, merged over accept/user-agent. Used by
+   * getJsonWithAuth to add Authorization without every caller of getJson
+   * needing to know about it.
+   */
+  headers?: Record<string, string>;
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -50,6 +63,7 @@ export async function getJson<T>(baseUrl: URL, path: string, options: RequestOpt
       headers: {
         accept: "application/json",
         "user-agent": `savia-cli/${getVersion()}`,
+        ...options.headers,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -75,4 +89,28 @@ export async function getJson<T>(baseUrl: URL, path: string, options: RequestOpt
   const body = await readBodyPreview(response);
   if (body === undefined) throw new UnexpectedResponseError(response.status);
   return body as T;
+}
+
+/**
+ * Performs an authenticated GET, identical to getJson except it sends
+ * `Authorization: Bearer <token>` and maps a 401 problem+json response to
+ * NotAuthenticatedError -- a fixed, token-free message every authenticated
+ * command (starting with `savia auth status`, T3) can rely on instead of
+ * re-deriving "not logged in" from a raw ApiProblemError itself.
+ */
+export async function getJsonWithAuth<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  try {
+    return await getJson<T>(baseUrl, path, {
+      ...options,
+      headers: { ...options.headers, authorization: `Bearer ${token}` },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
 }

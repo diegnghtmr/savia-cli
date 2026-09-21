@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import type { CommandResult } from "./command-result.mjs";
 import { runApiPing } from "./commands/api-ping.mjs";
+import { runAuthLogout } from "./commands/auth-logout.mjs";
+import { runAuthStatus } from "./commands/auth-status.mjs";
 import { runConfigGet, runConfigList, runConfigPath, runConfigSet, runConfigUnset } from "./commands/config.mjs";
 import { getVersion } from "./version.mjs";
 
 const help =
-  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n";
+  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n  auth status   Show whether the CLI is authenticated.\n  auth logout   Remove the stored Savia CLI credential.\n";
 const invalid = "Error: invalid invocation.\nRun 'savia --help' for usage.\n";
 
 function ok(stdout: string): CommandResult {
@@ -36,6 +38,12 @@ async function dispatch(): Promise<CommandResult | undefined> {
     if (sub === "get" && rest.length === 1) return runConfigGet(rest[0]);
     if (sub === "set" && rest.length === 2) return runConfigSet(rest[0], rest[1]);
     if (sub === "unset" && rest.length === 1) return runConfigUnset(rest[0]);
+    return undefined;
+  }
+  if (args[0] === "auth") {
+    const [, sub, ...rest] = args;
+    if (sub === "status" && rest.length === 0) return runAuthStatus();
+    if (sub === "logout" && rest.length === 0) return runAuthLogout();
     return undefined;
   }
   return undefined;

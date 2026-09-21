@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API; it does not provide finance, authentication, identity, workspace, SDK, or remote-data behavior.
+Local executable and thin client of the Savia API; it does not provide finance, identity, workspace, SDK, or remote-data behavior.
 
 ## Install
 
@@ -25,6 +25,8 @@ Usage:
   savia config unset <key>
   savia config list
   savia config path
+  savia auth status
+  savia auth logout
 
 Commands:
   doctor        Show local runtime diagnostics.
@@ -34,6 +36,8 @@ Commands:
   config unset  Remove a stored config value.
   config list   List stored config values.
   config path   Print the config file path.
+  auth status   Show whether the CLI is authenticated.
+  auth logout   Remove the stored Savia CLI credential.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -100,10 +104,60 @@ Commands:
 An unknown key is rejected on every subcommand with a clear error; it is
 never an "internal failure".
 
-Only `--help`, `--version`, `doctor`, `api ping`, and `config
-get/set/unset/list/path` succeed. Other invocations print the generic usage
-error to stderr and exit `2`; internal failures print a generic error and
-exit `1`. Successful commands exit `0` with no stderr.
+### Authentication
+
+`savia` never accepts a token as a command-line argument, never prints one,
+and never includes one in an error message. `auth login` (the device
+authorization flow) is not implemented yet -- see `SAVIA_TOKEN` below for a
+way to authenticate CLI invocations in the meantime.
+
+Credentials are stored per API base URL (D4), so switching `api_url` (or
+`SAVIA_API_URL`) never mixes up tokens between environments. The storage
+backend is chosen at runtime and never depends on an npm package:
+
+- **Linux** — GNOME Keyring / libsecret via `secret-tool`, when it is on
+  `PATH`. The token is written to `secret-tool`'s stdin, never its argv.
+- **Windows** — Windows Credential Manager via a small PowerShell script
+  (P/Invoke against `advapi32.dll`), when `powershell.exe`/`pwsh` is on
+  `PATH`. The token travels on the child process's stdin, never argv or an
+  environment variable. This backend has no automated test coverage (this
+  repository's CI runs on Linux only); see OPEN ISSUES in the T3 delivery
+  record before relying on it.
+- **macOS** — not implemented. `security add-generic-password -w` reads its
+  value from `/dev/tty` when no value is given (never stdin), and otherwise
+  requires the token as a literal argument that any process owned by the
+  same user can read via `ps`. Every invocation on macOS therefore uses the
+  file backend below, with the same unencrypted-storage warning.
+- **Fallback (any platform)** — an unencrypted `credentials.json` file next
+  to `config.json` (same directory, `0600`, atomic write). Used whenever no
+  OS keychain tool is available; a `Warning: ...` line is printed to stderr
+  the first time a command writes to it that way (never on a read, and
+  never when the file backend was chosen explicitly).
+
+`SAVIA_CREDENTIAL_STORE=keychain|file` overrides backend selection.
+`keychain` fails clearly if no keychain backend exists on this platform
+instead of silently falling back.
+
+Commands:
+
+- `savia auth status` — prints whether the CLI is authenticated (the
+  backend holding the token, its expiry and scopes, and the API base URL),
+  then calls `GET /v1/me` to confirm the token still works and prints the
+  confirmed profile. A locally expired stored token is reported without a
+  network call. Exits `3` (not `1`) whenever the CLI is not authenticated:
+  nothing stored, a locally expired token, or a live `401` from the API.
+- `savia auth logout` — removes the stored credential for the current API
+  base URL. Idempotent (logging out twice, or with nothing stored, still
+  exits `0`). `docs/savia-openapi.yaml` has no CLI-token revocation
+  endpoint today (only AI credentials, workspace invitations, and MCP
+  grants have one), so this only ever deletes the local credential.
+
+Only `--help`, `--version`, `doctor`, `api ping`, `config
+get/set/unset/list/path`, and `auth status/logout` succeed. Other
+invocations print the generic usage error to stderr and exit `2`; internal
+failures print a generic error and exit `1`; "not authenticated" (see
+`auth status` above) exits `3`. Successful commands exit `0` with no
+stderr.
 
 ## Environment variables
 
@@ -120,3 +174,10 @@ exit `1`. Successful commands exit `0` with no stderr.
 - `SAVIA_CONFIG_DIR` — overrides the config directory (see Config above).
   Mainly useful for tests, so they never read or write the real home
   directory.
+- `SAVIA_TOKEN` — a Savia CLI token (`svt_` followed by 43 base64url
+  characters) to use instead of the credential store, mainly for CI and
+  automation. Takes precedence over any stored credential, is never
+  persisted, and is never printed. An invalid value is rejected before any
+  API call is made.
+- `SAVIA_CREDENTIAL_STORE` — overrides credential storage backend selection
+  (see Authentication above). Must be `keychain` or `file`.

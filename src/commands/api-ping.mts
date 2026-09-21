@@ -1,9 +1,10 @@
 import type { CommandResult } from "../command-result.mjs";
-import { ConfigReadError, getConfigValue } from "../config/store.mjs";
-import { InvalidBaseUrlError, resolveBaseUrl } from "../http/base-url.mjs";
+import { getConfigValue } from "../config/store.mjs";
+import { resolveBaseUrl } from "../http/base-url.mjs";
 import { getJson } from "../http/client.mjs";
-import { ApiProblemError, NetworkError, TimeoutError, UnexpectedResponseError } from "../http/errors.mjs";
-import { InvalidTimeoutError, resolveTimeoutMs } from "../http/timeout.mjs";
+import { UnexpectedResponseError } from "../http/errors.mjs";
+import { formatHttpError } from "../http/format-error.mjs";
+import { resolveTimeoutMs } from "../http/timeout.mjs";
 
 interface HealthResponse {
   status: string;
@@ -26,14 +27,7 @@ function isHealthResponse(value: unknown): value is HealthResponse {
 }
 
 function formatError(error: unknown): string {
-  if (error instanceof InvalidBaseUrlError) return `Error: ${error.message}\n`;
-  if (error instanceof InvalidTimeoutError) return `Error: ${error.message}\n`;
-  if (error instanceof ConfigReadError) return `Error: ${error.message}\n`;
-  if (error instanceof ApiProblemError) return `Error: ${error.message}\n`;
-  if (error instanceof TimeoutError) return `Error: request to the Savia API ${error.message}\n`;
-  if (error instanceof NetworkError) return `Error: could not reach the Savia API: ${error.message}\n`;
-  if (error instanceof UnexpectedResponseError) return `Error: the Savia API returned an ${error.message}\n`;
-  return "Error: internal failure.\n";
+  return formatHttpError(error) ?? "Error: internal failure.\n";
 }
 
 /** Checks API connectivity via GET /health and reports the result. */

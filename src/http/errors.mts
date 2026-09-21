@@ -60,6 +60,19 @@ export class TimeoutError extends Error {
   }
 }
 
+/**
+ * The API rejected the request's bearer token (a problem+json 401). Its
+ * message is a fixed, static string -- it never includes the token, the
+ * request path, or the API's own problem detail, so nothing sent as a
+ * credential can ever leak through it.
+ */
+export class NotAuthenticatedError extends Error {
+  constructor() {
+    super("not logged in or token expired — run 'savia auth login'.");
+    this.name = "NotAuthenticatedError";
+  }
+}
+
 /** The response was neither a success JSON body nor a problem+json error body. */
 export class UnexpectedResponseError extends Error {
   readonly status: number;
