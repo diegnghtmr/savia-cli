@@ -17,6 +17,10 @@ const authored = [
   "src/cli.mts",
   "src/command-result.mts",
   "src/commands/api-ping.mts",
+  "src/commands/config.mts",
+  "src/config/paths.mts",
+  "src/config/schema.mts",
+  "src/config/store.mts",
   "src/http/base-url.mts",
   "src/http/client.mts",
   "src/http/errors.mts",
@@ -24,6 +28,7 @@ const authored = [
   "src/version.mts",
   "test/cli.test.mjs",
   "test/commands/api-ping.test.mjs",
+  "test/commands/config.test.mjs",
   "test/network-sentinel.test.mjs",
   "test/package.test.mjs",
   "test/network-sentinel.mjs",
@@ -69,7 +74,7 @@ test("package:installed-bin", () => {
       [invoke(fixture.path, ["--help"]).status, invoke(fixture.path, ["--help"]).stdout],
       [
         0,
-        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n\nCommands:\n  doctor    Show local runtime diagnostics.\n  api ping  Check API connectivity (GET /health).\n",
+        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n",
       ],
     );
   } finally {
@@ -115,6 +120,10 @@ test("package:static-audit", () => {
       "package/dist/cli.mjs",
       "package/dist/command-result.mjs",
       "package/dist/commands/api-ping.mjs",
+      "package/dist/commands/config.mjs",
+      "package/dist/config/paths.mjs",
+      "package/dist/config/schema.mjs",
+      "package/dist/config/store.mjs",
       "package/dist/http/base-url.mjs",
       "package/dist/http/client.mjs",
       "package/dist/http/errors.mjs",

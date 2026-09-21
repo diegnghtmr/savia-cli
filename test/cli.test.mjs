@@ -8,7 +8,7 @@ import test from "node:test";
 const root = new URL("../", import.meta.url);
 const cli = new URL("../dist/cli.mjs", import.meta.url);
 const help =
-  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n\nCommands:\n  doctor    Show local runtime diagnostics.\n  api ping  Check API connectivity (GET /health).\n";
+  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n";
 const invalid = "Error: invalid invocation.\nRun 'savia --help' for usage.\n";
 const run = (args, options = {}) =>
   spawnSync(process.execPath, [cli.pathname, ...args], { encoding: "utf8", ...options });
@@ -46,6 +46,15 @@ test("process:invalid-generic-matrix", () => {
     ["api"],
     ["api", "unknown"],
     ["api", "ping", "extra"],
+    ["config"],
+    ["config", "unknown"],
+    ["config", "get"],
+    ["config", "get", "a", "extra"],
+    ["config", "set", "a"],
+    ["config", "set", "a", "b", "extra"],
+    ["config", "unset"],
+    ["config", "list", "extra"],
+    ["config", "path", "extra"],
   ])
     equal(args, [2, "", invalid]);
 });

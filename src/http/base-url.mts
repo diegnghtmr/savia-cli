@@ -48,11 +48,9 @@ export function validateBaseUrl(raw: string, sourceLabel: string): URL {
 export interface ResolveBaseUrlOptions {
   env?: NodeJS.ProcessEnv;
   /**
-   * Seam for the T2 config store (`savia config get apiUrl`): T2 will read
-   * the configured API URL from the XDG config file and pass it here. Until
-   * then this is always left undefined, and resolution falls straight
-   * through to the default. Precedence stays fixed regardless: SAVIA_API_URL
-   * env var > config store > built-in default.
+   * The `api_url` value read from the config store (src/config/store.mts),
+   * when the caller has one. Precedence is fixed: SAVIA_API_URL env var >
+   * config `api_url` > built-in default.
    */
   configuredBaseUrl?: string;
 }

@@ -1,4 +1,5 @@
 import type { CommandResult } from "../command-result.mjs";
+import { ConfigReadError, getConfigValue } from "../config/store.mjs";
 import { InvalidBaseUrlError, resolveBaseUrl } from "../http/base-url.mjs";
 import { getJson } from "../http/client.mjs";
 import { ApiProblemError, NetworkError, TimeoutError, UnexpectedResponseError } from "../http/errors.mjs";
@@ -27,6 +28,7 @@ function isHealthResponse(value: unknown): value is HealthResponse {
 function formatError(error: unknown): string {
   if (error instanceof InvalidBaseUrlError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidTimeoutError) return `Error: ${error.message}\n`;
+  if (error instanceof ConfigReadError) return `Error: ${error.message}\n`;
   if (error instanceof ApiProblemError) return `Error: ${error.message}\n`;
   if (error instanceof TimeoutError) return `Error: request to the Savia API ${error.message}\n`;
   if (error instanceof NetworkError) return `Error: could not reach the Savia API: ${error.message}\n`;
@@ -38,7 +40,8 @@ function formatError(error: unknown): string {
 export async function runApiPing(): Promise<CommandResult> {
   try {
     const timeoutMs = resolveTimeoutMs(process.env);
-    const baseUrl = resolveBaseUrl({ env: process.env });
+    const configuredBaseUrl = await getConfigValue("api_url");
+    const baseUrl = resolveBaseUrl({ env: process.env, configuredBaseUrl });
     const body = await getJson<unknown>(baseUrl, "/health", { timeoutMs });
     if (!isHealthResponse(body)) throw new UnexpectedResponseError(200);
     return { stdout: `status: ${body.status}\ntime: ${body.time}\n`, stderr: "", exitCode: 0 };

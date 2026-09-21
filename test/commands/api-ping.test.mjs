@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   delayedHandler,
@@ -16,9 +19,19 @@ const cli = new URL("../../dist/cli.mjs", import.meta.url);
 // block this process's event loop for the whole child lifetime, so the fake
 // server could never accept the child's connection -- an async `spawn` is
 // required here so both processes make progress concurrently.
+// `env: { SAVIA_API_URL: undefined, ... }` lets a test explicitly unset a
+// variable it might otherwise inherit; Node stringifies `undefined` env
+// values to the literal "undefined" rather than dropping the key, so those
+// keys are deleted here instead of being spread straight into the child.
+function mergedEnv(env) {
+  const merged = { ...process.env, ...env };
+  for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
+  return merged;
+}
+
 const run = (args, env = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli.pathname, ...args], { env: { ...process.env, ...env } });
+    const child = spawn(process.execPath, [cli.pathname, ...args], { env: mergedEnv(env) });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
@@ -179,6 +192,60 @@ test("api-ping:timeout-env-boundary-values-accepted", async () => {
     const result = await run(["api", "ping"], { SAVIA_API_URL: "http://127.0.0.1:1", SAVIA_API_TIMEOUT_MS: raw });
     assert.equal(result.status, 1, raw);
     assert.doesNotMatch(result.stderr, /SAVIA_API_TIMEOUT_MS/, raw);
+  }
+});
+
+test("api-ping:uses-configured-api-url-when-env-var-is-unset", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "savia-config-"));
+  try {
+    const fakeApi = await startFakeApi(healthyHandler);
+    try {
+      const set = await run(["config", "set", "api_url", fakeApi.baseUrl], { SAVIA_CONFIG_DIR: configDir });
+      assert.equal(set.status, 0);
+      const result = await run(["api", "ping"], { SAVIA_CONFIG_DIR: configDir, SAVIA_API_URL: undefined });
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, "");
+      assert.match(result.stdout, /^status: ok\ntime: .+\n$/);
+    } finally {
+      await fakeApi.close();
+    }
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test("api-ping:env-var-takes-precedence-over-configured-api-url", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "savia-config-"));
+  try {
+    const fakeApi = await startFakeApi(healthyHandler);
+    try {
+      // The configured value points nowhere; SAVIA_API_URL must win.
+      const set = await run(["config", "set", "api_url", "https://configured.invalid"], {
+        SAVIA_CONFIG_DIR: configDir,
+      });
+      assert.equal(set.status, 0);
+      const result = await run(["api", "ping"], { SAVIA_CONFIG_DIR: configDir, SAVIA_API_URL: fakeApi.baseUrl });
+      assert.equal(result.status, 0);
+      assert.match(result.stdout, /^status: ok\ntime: .+\n$/);
+    } finally {
+      await fakeApi.close();
+    }
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test("api-ping:corrupt-config-file-is-a-clear-error-not-internal-failure", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "savia-config-"));
+  try {
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(configDir, "config.json"), "{not json", { mode: 0o600 });
+    const result = await run(["api", "ping"], { SAVIA_CONFIG_DIR: configDir, SAVIA_API_URL: undefined });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /^Error: could not read config file at .+: invalid JSON\n$/);
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
   }
 });
 
