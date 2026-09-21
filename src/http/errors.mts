@@ -11,6 +11,8 @@ export interface ApiProblemInit {
   detail?: string;
   traceId: string;
   errors?: readonly FieldViolation[];
+  /** The CLI scope a 403 is missing, when the problem body names one (D5: "print the required scope if the problem body names it"). */
+  requiredScope?: string;
 }
 
 /** A parsed `application/problem+json` error, per components.schemas.ProblemDetails. */
@@ -21,6 +23,7 @@ export class ApiProblemError extends Error {
   readonly detail?: string;
   readonly traceId: string;
   readonly errors: readonly FieldViolation[];
+  readonly requiredScope?: string;
 
   constructor(init: ApiProblemInit) {
     const summary = `${init.title} (${init.code})`;
@@ -32,6 +35,7 @@ export class ApiProblemError extends Error {
     this.detail = init.detail;
     this.traceId = init.traceId;
     this.errors = init.errors ?? [];
+    this.requiredScope = init.requiredScope;
   }
 }
 
@@ -136,5 +140,23 @@ export function parseProblemDetails(status: number, body: unknown): ApiProblemEr
     detail: typeof record.detail === "string" ? record.detail : undefined,
     traceId: record.traceId as string,
     errors,
+    requiredScope: readRequiredScope(record),
   });
+}
+
+/**
+ * `ProblemDetails.additionalProperties: true` (docs/savia-openapi.yaml)
+ * leaves room for a backend to name the missing CLI scope on a 403 without
+ * a contract change. Neither exact field name is standardized yet, so both
+ * a single `requiredScope` string and a `requiredScopes` array (joined) are
+ * read; absent either, the 403 message simply omits the scope (D5: "print
+ * the required scope if the problem body names it").
+ */
+function readRequiredScope(record: Record<string, unknown>): string | undefined {
+  if (typeof record.requiredScope === "string") return record.requiredScope;
+  if (Array.isArray(record.requiredScopes) && record.requiredScopes.every((item) => typeof item === "string")) {
+    const scopes = record.requiredScopes as string[];
+    return scopes.length > 0 ? scopes.join(", ") : undefined;
+  }
+  return undefined;
 }

@@ -44,9 +44,15 @@ test("api-ping:problem-json-error", async () => {
   );
   try {
     const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
-    assert.equal(result.status, 1);
+    // D5 (T5): the shared error formatter's exit-code table maps a 5xx
+    // problem+json response to exit 10 (server error), and its stderr shape
+    // is now `Error: <title>: <detail> (code <code>, trace <traceId>)`.
+    assert.equal(result.status, 10);
     assert.equal(result.stdout, "");
-    assert.equal(result.stderr, "Error: Service Unavailable (service_unavailable): the database is unreachable\n");
+    assert.equal(
+      result.stderr,
+      "Error: Service Unavailable: the database is unreachable (code service_unavailable, trace trace-503)\n",
+    );
   } finally {
     await fakeApi.close();
   }

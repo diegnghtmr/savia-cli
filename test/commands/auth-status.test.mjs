@@ -246,7 +246,7 @@ test("auth-status:network-failure-is-a-generic-error-not-not-authenticated", asy
   });
 });
 
-test("auth-status:server-error-response-is-a-generic-error", async () => {
+test("auth-status:server-error-response-maps-to-exit-10", async () => {
   await withTempDir(async (dir) => {
     const fakeApi = await startFakeApi(
       problemHandler(503, {
@@ -260,9 +260,11 @@ test("auth-status:server-error-response-is-a-generic-error", async () => {
     try {
       seedCredential(dir, fakeApi.baseUrl, { token: TOKEN, expiresAt: "2999-01-01T00:00:00.000Z", scopes: [] });
       const result = await runAsync(["auth", "status"], { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: fakeApi.baseUrl });
+      // D5 (T5): exit 10 (server error) and the new stderr shape, same as
+      // test/commands/api-ping.test.mjs's equivalent case.
       assert.deepEqual(
         [result.status, result.stdout, result.stderr],
-        [1, "", "Error: Service Unavailable (service_unavailable)\n"],
+        [10, "", "Error: Service Unavailable (code service_unavailable, trace trace-503)\n"],
       );
     } finally {
       await fakeApi.close();

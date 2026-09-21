@@ -3,7 +3,7 @@ import { getConfigValue } from "../config/store.mjs";
 import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { getJson } from "../http/client.mjs";
 import { UnexpectedResponseError } from "../http/errors.mjs";
-import { formatCliError } from "../http/format-error.mjs";
+import { exitCodeForError, formatCliError } from "../http/format-error.mjs";
 import { resolveTimeoutMs } from "../http/timeout.mjs";
 
 interface HealthResponse {
@@ -39,6 +39,6 @@ export async function runApiPing(): Promise<CommandResult> {
     if (!isHealthResponse(body)) throw new UnexpectedResponseError(200);
     return { stdout: `status: ${body.status}\ntime: ${body.time}\n`, stderr: "", exitCode: 0 };
   } catch (error) {
-    return { stdout: "", stderr: formatError(error), exitCode: 1 };
+    return { stdout: "", stderr: formatError(error), exitCode: exitCodeForError(error) };
   }
 }

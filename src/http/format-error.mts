@@ -44,7 +44,7 @@ export function formatCliError(error: unknown): string | undefined {
   if (error instanceof CommandNotFoundError) return `Error: ${error.message}\n`;
   if (error instanceof ProcessTimeoutError) return `Error: ${error.message}\n`;
   if (error instanceof NotAuthenticatedError) return `Error: ${error.message}\n`;
-  if (error instanceof ApiProblemError) return `Error: ${error.message}\n`;
+  if (error instanceof ApiProblemError) return formatApiProblem(error);
   if (error instanceof RateLimitedError) {
     return `Error: the Savia API is rate limiting this client; retry after ${Math.ceil(error.retryAfterMs / 1000)}s.\n`;
   }
@@ -52,4 +52,39 @@ export function formatCliError(error: unknown): string | undefined {
   if (error instanceof NetworkError) return `Error: could not reach the Savia API: ${error.message}\n`;
   if (error instanceof UnexpectedResponseError) return `Error: the Savia API returned an ${error.message}\n`;
   return undefined;
+}
+
+/**
+ * D5's stderr shape for a problem+json error: `Error: <title>: <detail>
+ * (code <code>, trace <traceId>)`, with a 403's required scope appended
+ * when the body named one (ApiProblemError.requiredScope, see
+ * src/http/errors.mts's readRequiredScope). Supersedes the pre-D5 `Error:
+ * <title> (<code>)[: <detail>]` shape every command used before the
+ * output/exit-code layer landed.
+ */
+function formatApiProblem(error: ApiProblemError): string {
+  const head = error.detail ? `${error.title}: ${error.detail}` : error.title;
+  const scopeSuffix = error.requiredScope ? `, required scope ${error.requiredScope}` : "";
+  return `Error: ${head} (code ${error.code}, trace ${error.traceId}${scopeSuffix})\n`;
+}
+
+/**
+ * D5's extended exit-code table (6 forbidden, 7 not found, 8
+ * conflict/validation, 9 rate limited, 10 server error), mapped from
+ * problem+json status/code. Every command should use this instead of a
+ * hardcoded `exitCode: 1` once it distinguishes networked failures, so the
+ * table stays defined exactly once and identically across every command
+ * (README documents it once, here too).
+ */
+export function exitCodeForError(error: unknown): number {
+  if (error instanceof NotAuthenticatedError) return 3;
+  if (error instanceof RateLimitedError) return 9;
+  if (error instanceof ApiProblemError) {
+    if (error.status === 403) return 6;
+    if (error.status === 404) return 7;
+    if (error.status === 409 || error.status === 422) return 8;
+    if (error.status === 429) return 9;
+    if (error.status >= 500) return 10;
+  }
+  return 1;
 }

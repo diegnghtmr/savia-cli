@@ -6,7 +6,7 @@ import { getConfigValue } from "../config/store.mjs";
 import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { postJson } from "../http/client.mjs";
 import { ApiProblemError, RateLimitedError } from "../http/errors.mjs";
-import { formatCliError } from "../http/format-error.mjs";
+import { exitCodeForError, formatCliError } from "../http/format-error.mjs";
 import { DEFAULT_LOGIN_SCOPES, InvalidScopeError, assertCliScope } from "../scopes.mjs";
 
 // Identifies this CLI to the device-authorization flow (CliDeviceAuthorizationRequest.clientId
@@ -285,7 +285,7 @@ export async function runAuthLogin(args: string[]): Promise<CommandResult> {
     const stderr = fallbackWarning ? `Warning: ${fallbackWarning}; the token is stored unencrypted.\n` : "";
     return { stdout: `${lines.join("\n")}\n`, stderr, exitCode: 0 };
   } catch (error) {
-    return { stdout: "", stderr: formatError(error), exitCode: 1 };
+    return { stdout: "", stderr: formatError(error), exitCode: exitCodeForError(error) };
   } finally {
     cancellation.stopWatching();
   }
