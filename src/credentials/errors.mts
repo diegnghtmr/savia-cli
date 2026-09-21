@@ -24,9 +24,9 @@ export class InvalidCredentialStoreOverrideError extends Error {
 
 /**
  * SAVIA_CREDENTIAL_STORE=keychain was requested but no OS keychain backend
- * is available on this platform (no secret-tool/PowerShell on PATH, or
- * running on macOS, which has no keychain backend in this slice -- see
- * DESIGN NOTES in src/credentials/resolve-store.mts).
+ * is available on this platform: no secret-tool/PowerShell on PATH, or
+ * running on macOS, whose `security` CLI cannot accept a secret without
+ * exposing it via argv or reading it interactively from `/dev/tty`.
  */
 export class KeychainUnavailableError extends Error {
   constructor(reason: string) {
@@ -42,5 +42,23 @@ export class InvalidTokenError extends Error {
   constructor(sourceLabel: string) {
     super(`${sourceLabel} is not a valid Savia CLI token`);
     this.name = "InvalidTokenError";
+  }
+}
+
+/**
+ * An OS keychain command (`secret-tool` on Linux, the PowerShell script on
+ * Windows) failed in a way that is not its normal, silent "no matching
+ * item" outcome: a genuine tool failure (locked keyring, no D-Bus/PowerShell
+ * session, ...) or a stored record that could not be parsed back into a
+ * valid StoredCredential. Both must surface here rather than being read as
+ * "not stored" -- the two are indistinguishable to a caller otherwise, and
+ * only one of them means "not logged in". Never includes the secret itself:
+ * `detail` is built only from the tool's own exit status/stderr or the
+ * validator's field-level reason.
+ */
+export class KeychainCommandError extends Error {
+  constructor(store: string, action: string, detail: string) {
+    super(`${store} ${action} failed: ${detail}`);
+    this.name = "KeychainCommandError";
   }
 }

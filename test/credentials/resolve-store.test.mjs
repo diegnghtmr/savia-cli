@@ -12,7 +12,10 @@ import { resolveCredentialStore } from "../../dist/credentials/resolve-store.mjs
 // Detection and fallback logic is genuinely platform-agnostic (it only
 // checks PATH), so injecting `platform` here still tests real code, not a
 // mock -- only the OS-specific keychain tool it would go on to spawn
-// (`security`, PowerShell) is out of reach in CI (see OPEN ISSUES).
+// (`security`, PowerShell) is out of reach in CI, which is what
+// test/credentials/keychain-store.test.mjs and
+// test/credentials/windows-keychain-store.test.mjs work around with a fake
+// executable found via PATH instead.
 
 function withEmptyPath(fn) {
   return fn({ ...process.env, PATH: "/does/not/exist" });

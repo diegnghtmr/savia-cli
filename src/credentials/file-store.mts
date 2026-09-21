@@ -4,12 +4,16 @@ import { dirname, join } from "node:path";
 import { type ConfigPathOptions, resolveConfigDir } from "../config/paths.mjs";
 import { CredentialReadError } from "./errors.mjs";
 import type { CredentialStore } from "./store.mjs";
-import { isValidCliToken, type StoredCredential } from "./token.mjs";
+import { type StoredCredential, validateStoredCredential } from "./token.mjs";
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
-type StoredCredentials = Record<string, StoredCredential>;
+// The file as parsed from disk, before per-entry validation: each entry is
+// validated lazily (only when a caller actually reads that account), so one
+// corrupt entry for another API URL can never block reading or deleting an
+// unrelated, well-formed account (item 11).
+type RawStoredCredentials = Record<string, unknown>;
 
 function resolveCredentialsPath(options: ConfigPathOptions = {}): string {
   return join(resolveConfigDir(options), "credentials.json");
@@ -24,43 +28,22 @@ async function statOrUndefined(path: string) {
   }
 }
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
 /**
- * Validates one parsed JSON entry against the StoredCredential shape,
- * throwing on the first field that does not match -- an invalid token
- * format included, per ADR-0019 (a hand-edited or corrupted token must
- * never be sent as a bearer credential).
+ * Validates one parsed JSON entry against the StoredCredential shape (the
+ * single validator shared with every other CredentialStore backend), naming
+ * the file and account in the thrown CredentialReadError -- an invalid token
+ * format or expiresAt included, per ADR-0019 (a hand-edited or corrupted
+ * credential must never be sent as a bearer credential or trusted as
+ * unexpired).
  */
 function validateEntry(path: string, account: string, value: unknown): StoredCredential {
-  if (typeof value !== "object" || value === null) {
-    throw new CredentialReadError(path, `entry for ${account} must be an object`);
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record.token !== "string" || !isValidCliToken(record.token)) {
-    throw new CredentialReadError(path, `entry for ${account} has an invalid token`);
-  }
-  if (typeof record.expiresAt !== "string" || record.expiresAt.length === 0) {
-    throw new CredentialReadError(path, `entry for ${account} has an invalid expiresAt`);
-  }
-  if (!isStringArray(record.scopes)) {
-    throw new CredentialReadError(path, `entry for ${account} has an invalid scopes list`);
-  }
-  if (record.workspaceId !== undefined && typeof record.workspaceId !== "string") {
-    throw new CredentialReadError(path, `entry for ${account} has an invalid workspaceId`);
-  }
-  const credential: StoredCredential = {
-    token: record.token,
-    expiresAt: record.expiresAt,
-    scopes: record.scopes,
-  };
-  if (record.workspaceId !== undefined) credential.workspaceId = record.workspaceId;
-  return credential;
+  return validateStoredCredential(value, (reason) => {
+    throw new CredentialReadError(path, `entry for ${account} ${reason}`);
+  });
 }
 
-async function readCredentialsFile(path: string): Promise<StoredCredentials> {
+/** Reads and parses the file, without validating individual entries yet. */
+async function readRawCredentialsFile(path: string): Promise<RawStoredCredentials> {
   const stats = await statOrUndefined(path);
   if (stats === undefined) return {};
 
@@ -79,20 +62,21 @@ async function readCredentialsFile(path: string): Promise<StoredCredentials> {
     throw new CredentialReadError(path, "must be a JSON object");
   }
 
-  const values: StoredCredentials = {};
-  for (const [account, value] of Object.entries(parsed as Record<string, unknown>)) {
-    values[account] = validateEntry(path, account, value);
-  }
-  return values;
+  return parsed as RawStoredCredentials;
 }
 
 /**
  * Writes `values` atomically (temp file at 0600 in the same directory, then
  * a rename), identical in spirit to src/config/store.mts's writeConfigFile.
- * Kept as a separate implementation (not a shared helper) to keep this
- * slice's blast radius limited to new files only -- see DESIGN NOTES.
+ * Kept as a separate implementation from that one (not a shared helper)
+ * because the two files' atomic-write mechanics are coincidentally
+ * identical today but serve independent, free-to-diverge schemas (config
+ * values vs. credential records). `values` is intentionally the raw,
+ * per-entry-unvalidated shape: a write only ever replaces or removes the
+ * one account it targets, so every other account's entry is written back
+ * exactly as read, valid or not (item 11).
  */
-async function writeCredentialsFile(path: string, values: StoredCredentials): Promise<void> {
+async function writeCredentialsFile(path: string, values: RawStoredCredentials): Promise<void> {
   const dir = dirname(path);
   await mkdir(dir, { recursive: true, mode: DIR_MODE });
   await chmod(dir, DIR_MODE);
@@ -121,15 +105,16 @@ export function createFileCredentialStore(options: ConfigPathOptions = {}): Cred
   return {
     name: "file (unencrypted)",
     async get(account) {
-      const values = await readCredentialsFile(path);
-      return values[account];
+      const values = await readRawCredentialsFile(path);
+      if (!(account in values)) return undefined;
+      return validateEntry(path, account, values[account]);
     },
     async set(account, credential) {
-      const values = await readCredentialsFile(path);
+      const values = await readRawCredentialsFile(path);
       await writeCredentialsFile(path, { ...values, [account]: credential });
     },
     async delete(account) {
-      const values = await readCredentialsFile(path);
+      const values = await readRawCredentialsFile(path);
       if (!(account in values)) return;
       const { [account]: _removed, ...rest } = values;
       await writeCredentialsFile(path, rest);

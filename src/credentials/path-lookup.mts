@@ -7,7 +7,8 @@ import { delimiter, join } from "node:path";
  * (secret-tool on Linux, PowerShell on Windows) without ever invoking it.
  * Does not resolve Windows' PATHEXT extensions (`.exe`, `.cmd`, ...) --
  * this CLI only ever probes for tools it also spawns by bare name, and the
- * Windows path is untestable in CI regardless (see DESIGN NOTES).
+ * Windows path is untestable in CI regardless, since this repository's CI
+ * runs on Linux only.
  */
 export async function commandExistsOnPath(command: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   const path = env.PATH ?? env.Path ?? "";
