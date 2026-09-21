@@ -50,6 +50,8 @@ const authored = [
   "test/network-sentinel.mjs",
   "test/support/fake-api.mjs",
   "test/support/fake-secret-tool.mjs",
+  "test/support/run-cli.mjs",
+  "test/support/run-cli.test.mjs",
   "tsconfig.json",
 ];
 // T1 (savia-cli HTTP client foundation) relaxation: the CLI now legitimately

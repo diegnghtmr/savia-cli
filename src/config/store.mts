@@ -33,6 +33,32 @@ export class ConfigReadError extends Error {
   }
 }
 
+/**
+ * The config directory could not be used safely: it already exists with
+ * group- or world-accessible permissions (refused rather than narrowed --
+ * see ensureConfigDir below), or creating/securing it failed with a
+ * permission error (EPERM/EACCES). Named separately from ConfigReadError
+ * since this is a directory, write-time concern rather than a corrupt
+ * config.json; every caller that already formats ConfigReadError formats
+ * this identically (message-only).
+ */
+export class ConfigDirectoryError extends Error {
+  readonly path: string;
+
+  constructor(path: string, reason: string) {
+    super(`could not use config directory ${path}: ${reason}`);
+    this.name = "ConfigDirectoryError";
+    this.path = path;
+  }
+}
+
+function describeReadFailure(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "EACCES") return "permission denied";
+  if (code === "EISDIR") return "is a directory";
+  return error instanceof Error ? error.message : "could not be read";
+}
+
 async function statOrUndefined(path: string) {
   try {
     return await stat(path);
@@ -81,7 +107,12 @@ export async function readConfigFile(options: ConfigPathOptions = {}): Promise<{
     throw new ConfigReadError(path, "file permissions allow group or world access (refusing to read for safety)");
   }
 
-  const text = await readFile(path, "utf8");
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    throw new ConfigReadError(path, describeReadFailure(error));
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -95,10 +126,38 @@ export async function readConfigFile(options: ConfigPathOptions = {}): Promise<{
   return { path, values: validateStoredRecord(path, parsed as Record<string, unknown>) };
 }
 
+/**
+ * Ensures the config directory exists and is private, without ever
+ * narrowing a directory this call did not create. The old unconditional
+ * `chmod 0700` after `mkdir` ran even when the directory already existed --
+ * silently narrowing an existing shared SAVIA_CONFIG_DIR the CLI does not
+ * own, and throwing an unhandled EPERM (surfacing as "internal failure")
+ * when the CLI cannot chmod a directory it does not own. Now: a directory
+ * that already exists is left exactly as it is, refused only if it is
+ * group- or world-accessible (the same safety bar readConfigFile applies to
+ * config.json itself); a directory this call creates is chmod'd once, and
+ * any permission failure along the way becomes a clear ConfigDirectoryError
+ * instead of an unhandled exception.
+ */
 async function ensureConfigDir(path: string): Promise<void> {
   const dir = dirname(path);
-  await mkdir(dir, { recursive: true, mode: DIR_MODE });
-  await chmod(dir, DIR_MODE);
+  const existing = await statOrUndefined(dir);
+  if (existing !== undefined) {
+    if (process.platform !== "win32" && (existing.mode & 0o077) !== 0) {
+      throw new ConfigDirectoryError(dir, "allows group or world access (refusing to write for safety)");
+    }
+    return;
+  }
+  try {
+    await mkdir(dir, { recursive: true, mode: DIR_MODE });
+    await chmod(dir, DIR_MODE);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EACCES") {
+      throw new ConfigDirectoryError(dir, (error as Error).message);
+    }
+    throw error;
+  }
 }
 
 /**

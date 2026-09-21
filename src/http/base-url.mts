@@ -67,3 +67,25 @@ export function resolveBaseUrl(options: ResolveBaseUrlOptions = {}): URL {
   if (options.configuredBaseUrl !== undefined) return validateBaseUrl(options.configuredBaseUrl, "config api_url");
   return validateBaseUrl(DEFAULT_BASE_URL, "SAVIA_API_URL");
 }
+
+/**
+ * Resolves the effective base URL exactly like resolveBaseUrl, but only
+ * calls `getConfiguredBaseUrl` (a read of src/config/store.mts's config
+ * file) when SAVIA_API_URL is absent. Fixes a T2 review finding: every
+ * networked command used to read the config file unconditionally, so a
+ * corrupt, unsafe-permission, or unreadable config.json broke a command
+ * (`api ping`, `auth status`, `auth logout`) even when SAVIA_API_URL alone
+ * was enough to answer it -- turning a harmless, unrelated local file
+ * problem into a hard failure. `getConfiguredBaseUrl` is a thunk precisely
+ * so its cost and its errors are only paid when the config value is
+ * actually needed; every command that resolves a base URL should call this
+ * instead of reading config directly.
+ */
+export async function resolveEffectiveBaseUrl(
+  env: NodeJS.ProcessEnv,
+  getConfiguredBaseUrl: () => Promise<string | undefined>,
+): Promise<URL> {
+  if (env.SAVIA_API_URL !== undefined) return resolveBaseUrl({ env });
+  const configuredBaseUrl = await getConfiguredBaseUrl();
+  return resolveBaseUrl({ env, configuredBaseUrl });
+}

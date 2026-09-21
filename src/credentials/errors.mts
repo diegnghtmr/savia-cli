@@ -14,6 +14,24 @@ export class CredentialReadError extends Error {
   }
 }
 
+/**
+ * The credentials directory could not be used safely: it already exists
+ * with group- or world-accessible permissions (refused rather than
+ * narrowed), or creating/securing it failed with a permission error
+ * (EPERM/EACCES). Mirrors src/config/store.mts's ConfigDirectoryError for
+ * the same reason: this is a directory, write-time concern, never a
+ * corrupt credentials.json.
+ */
+export class CredentialDirectoryError extends Error {
+  readonly path: string;
+
+  constructor(path: string, reason: string) {
+    super(`could not use credentials directory ${path}: ${reason}`);
+    this.name = "CredentialDirectoryError";
+    this.path = path;
+  }
+}
+
 /** SAVIA_CREDENTIAL_STORE was set to something other than "keychain" or "file". */
 export class InvalidCredentialStoreOverrideError extends Error {
   constructor(value: string) {

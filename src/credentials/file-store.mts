@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { type ConfigPathOptions, resolveConfigDir } from "../config/paths.mjs";
-import { CredentialReadError } from "./errors.mjs";
+import { CredentialDirectoryError, CredentialReadError } from "./errors.mjs";
 import type { CredentialStore } from "./store.mjs";
 import { isValidCliToken, type StoredCredential } from "./token.mjs";
 
@@ -22,6 +22,13 @@ async function statOrUndefined(path: string) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+function describeReadFailure(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "EACCES") return "permission denied";
+  if (code === "EISDIR") return "is a directory";
+  return error instanceof Error ? error.message : "could not be read";
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -68,7 +75,12 @@ async function readCredentialsFile(path: string): Promise<StoredCredentials> {
     throw new CredentialReadError(path, "file permissions allow group or world access (refusing to read for safety)");
   }
 
-  const text = await readFile(path, "utf8");
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    throw new CredentialReadError(path, describeReadFailure(error));
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -92,10 +104,37 @@ async function readCredentialsFile(path: string): Promise<StoredCredentials> {
  * Kept as a separate implementation (not a shared helper) to keep this
  * slice's blast radius limited to new files only -- see DESIGN NOTES.
  */
+async function ensureCredentialsDir(dir: string): Promise<void> {
+  const existing = await statOrUndefined(dir);
+  if (existing !== undefined) {
+    if (process.platform !== "win32" && (existing.mode & 0o077) !== 0) {
+      throw new CredentialDirectoryError(dir, "allows group or world access (refusing to write for safety)");
+    }
+    return;
+  }
+  try {
+    await mkdir(dir, { recursive: true, mode: DIR_MODE });
+    await chmod(dir, DIR_MODE);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EACCES") {
+      throw new CredentialDirectoryError(dir, (error as Error).message);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Writes `values` atomically (temp file at 0600 in the same directory, then
+ * a rename), identical in spirit to src/config/store.mts's writeConfigFile,
+ * including the same never-narrow-an-existing-directory fix (T4 review
+ * finding, applied identically here since this path shares the exact same
+ * bug -- see ensureCredentialsDir above and src/config/store.mts's
+ * ensureConfigDir).
+ */
 async function writeCredentialsFile(path: string, values: StoredCredentials): Promise<void> {
   const dir = dirname(path);
-  await mkdir(dir, { recursive: true, mode: DIR_MODE });
-  await chmod(dir, DIR_MODE);
+  await ensureCredentialsDir(dir);
 
   const tempPath = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   try {

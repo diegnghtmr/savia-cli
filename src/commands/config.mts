@@ -1,5 +1,6 @@
 import type { CommandResult } from "../command-result.mjs";
 import {
+  ConfigDirectoryError,
   ConfigReadError,
   getConfigValue,
   listConfigValues,
@@ -19,6 +20,7 @@ function formatError(error: unknown): string {
   if (error instanceof InvalidConfigValueError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidBaseUrlError) return `Error: ${error.message}\n`;
   if (error instanceof ConfigReadError) return `Error: ${error.message}\n`;
+  if (error instanceof ConfigDirectoryError) return `Error: ${error.message}\n`;
   return "Error: internal failure.\n";
 }
 

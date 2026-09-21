@@ -1,18 +1,21 @@
 import type { CommandResult } from "../command-result.mjs";
 import {
+  CredentialDirectoryError,
   CredentialReadError,
   InvalidCredentialStoreOverrideError,
   KeychainUnavailableError,
 } from "../credentials/errors.mjs";
 import { resolveCredentialStore } from "../credentials/resolve-store.mjs";
 import { accountKeyFor } from "../credentials/store.mjs";
-import { ConfigReadError, getConfigValue } from "../config/store.mjs";
-import { InvalidBaseUrlError, resolveBaseUrl } from "../http/base-url.mjs";
+import { ConfigDirectoryError, ConfigReadError, getConfigValue } from "../config/store.mjs";
+import { InvalidBaseUrlError, resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 
 function formatError(error: unknown): string {
   if (error instanceof InvalidBaseUrlError) return `Error: ${error.message}\n`;
   if (error instanceof ConfigReadError) return `Error: ${error.message}\n`;
+  if (error instanceof ConfigDirectoryError) return `Error: ${error.message}\n`;
   if (error instanceof CredentialReadError) return `Error: ${error.message}\n`;
+  if (error instanceof CredentialDirectoryError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidCredentialStoreOverrideError) return `Error: ${error.message}\n`;
   if (error instanceof KeychainUnavailableError) return `Error: ${error.message}\n`;
   return "Error: internal failure.\n";
@@ -30,8 +33,7 @@ function formatError(error: unknown): string {
  */
 export async function runAuthLogout(): Promise<CommandResult> {
   try {
-    const configuredBaseUrl = await getConfigValue("api_url");
-    const baseUrl = resolveBaseUrl({ env: process.env, configuredBaseUrl });
+    const baseUrl = await resolveEffectiveBaseUrl(process.env, () => getConfigValue("api_url"));
     const account = accountKeyFor(baseUrl);
     const { store, fallbackWarning } = await resolveCredentialStore();
     const existing = await store.get(account);

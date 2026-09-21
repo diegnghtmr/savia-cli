@@ -207,6 +207,33 @@ test("config:refuses-group-writable-config-file", { skip: process.platform === "
   }),
 );
 
+test(
+  "config:refuses-to-write-into-an-existing-world-readable-config-dir-without-narrowing-it",
+  { skip: process.platform === "win32" },
+  () =>
+    withTempDir((dir) => {
+      const configDir = join(dir, "shared");
+      mkdirSync(configDir, { mode: 0o755 });
+      const result = run(["config", "set", "output", "table"], { SAVIA_CONFIG_DIR: configDir });
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /^Error: could not use config directory .+ allows group or world access/);
+      // The old unconditional `chmod 0700` would have silently narrowed this
+      // pre-existing directory; the fixed code must never touch its mode.
+      assert.equal(statSync(configDir).mode & 0o777, 0o755);
+    }),
+);
+
+test("config:an-existing-safe-config-dir-is-never-re-chmoded", { skip: process.platform === "win32" }, () =>
+  withTempDir((dir) => {
+    const configDir = join(dir, "pre-existing");
+    mkdirSync(configDir, { mode: 0o700 });
+    const result = run(["config", "set", "output", "table"], { SAVIA_CONFIG_DIR: configDir });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+    assert.equal(statSync(configDir).mode & 0o777, 0o700);
+  }),
+);
+
 test("config:corrupt-json-file-names-the-path-without-echoing-content", () =>
   withTempDir((dir) => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });

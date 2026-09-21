@@ -3,12 +3,17 @@ import {
   ApiProblemError,
   NetworkError,
   NotAuthenticatedError,
+  RateLimitedError,
   TimeoutError,
   UnexpectedResponseError,
   parseProblemDetails,
 } from "./errors.mjs";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+// Used only when a 429 response omits Retry-After (the contract always sends
+// it, but a caller must never crash reading a header a future or third-party
+// deployment forgets).
+const DEFAULT_RETRY_AFTER_SECONDS = 1;
 
 export interface RequestOptions {
   /**
@@ -46,35 +51,58 @@ async function readBodyPreview(response: Response): Promise<unknown> {
   }
 }
 
+function parseRetryAfterMs(response: Response): number {
+  const raw = response.headers.get("retry-after");
+  const seconds = raw === null ? Number.NaN : Number(raw);
+  const safeSeconds = Number.isFinite(seconds) && seconds >= 0 ? seconds : DEFAULT_RETRY_AFTER_SECONDS;
+  return safeSeconds * 1000;
+}
+
 /**
- * Performs a GET request against `path` (resolved against `baseUrl`) and
- * parses the JSON response. Never sends anything but Accept and User-Agent
- * headers in this slice (no Authorization header exists yet), and never
- * builds an error message out of request headers, so there is nothing to
- * leak as credentials land in later slices.
+ * Sends the request and returns the raw Response, mapping only
+ * transport-level failures (never a response body). Shared by getJson and
+ * postJson so both a device-authorization POST (T4) and every existing GET
+ * apply the identical timeout/network-error handling and headers.
  */
-export async function getJson<T>(baseUrl: URL, path: string, options: RequestOptions = {}): Promise<T> {
+async function sendRequest(
+  baseUrl: URL,
+  path: string,
+  method: "GET" | "POST",
+  options: RequestOptions & { body?: unknown },
+): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const url = new URL(path, baseUrl);
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    "user-agent": `savia-cli/${getVersion()}`,
+    ...options.headers,
+  };
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
 
-  let response: Response;
   try {
-    response = await fetch(url, {
-      headers: {
-        accept: "application/json",
-        "user-agent": `savia-cli/${getVersion()}`,
-        ...options.headers,
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    return await fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
     if (isTimeoutError(error)) throw new TimeoutError(timeoutMs);
     throw new NetworkError(describeTransportFailure(error));
   }
+}
 
+/**
+ * Parses a JSON response body, or throws the right error for every failure
+ * shape a Savia API response can take: a 429 (RateLimitedError, checked
+ * ahead of everything else so a caller never has to also inspect
+ * problem+json to notice it is being rate-limited), any other non-2xx
+ * problem+json body, and a 2xx body that is missing or not JSON.
+ */
+async function parseJsonResponse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get("content-type") ?? "";
 
   if (!response.ok) {
+    if (response.status === 429) throw new RateLimitedError(parseRetryAfterMs(response));
     if (contentType.includes("application/problem+json")) {
       const problem = parseProblemDetails(response.status, await readBodyPreview(response));
       if (problem) throw problem;
@@ -89,6 +117,30 @@ export async function getJson<T>(baseUrl: URL, path: string, options: RequestOpt
   const body = await readBodyPreview(response);
   if (body === undefined) throw new UnexpectedResponseError(response.status);
   return body as T;
+}
+
+/**
+ * Performs a GET request against `path` (resolved against `baseUrl`) and
+ * parses the JSON response. Never sends anything but Accept and User-Agent
+ * headers in this slice (no Authorization header exists yet), and never
+ * builds an error message out of request headers, so there is nothing to
+ * leak as credentials land in later slices.
+ */
+export async function getJson<T>(baseUrl: URL, path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await sendRequest(baseUrl, path, "GET", options);
+  return parseJsonResponse<T>(response);
+}
+
+/**
+ * Performs an unauthenticated POST with a JSON body and parses the JSON
+ * response, identically to getJson otherwise. Used by the CLI device
+ * authorization flow (T4, `security: []` in docs/savia-openapi.yaml on both
+ * `/v1/cli/device/authorize` and `/v1/cli/device/token`) -- no caller of
+ * this function sends an Authorization header.
+ */
+export async function postJson<T>(baseUrl: URL, path: string, body: unknown, options: RequestOptions = {}): Promise<T> {
+  const response = await sendRequest(baseUrl, path, "POST", { ...options, body });
+  return parseJsonResponse<T>(response);
 }
 
 /**

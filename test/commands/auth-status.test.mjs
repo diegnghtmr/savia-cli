@@ -270,6 +270,24 @@ test("auth-status:server-error-response-is-a-generic-error", async () => {
   });
 });
 
+test("auth-status:env-api-url-and-env-token-ignore-an-unreadable-config-file", async () => {
+  await withTempDir(async (dir) => {
+    writeFileSync(join(dir, "config.json"), "{not json", { mode: 0o600 });
+    const fakeApi = await startFakeApi(meHandler(TOKEN, PROFILE));
+    try {
+      const result = await runAsync(["auth", "status"], {
+        SAVIA_CONFIG_DIR: dir,
+        SAVIA_API_URL: fakeApi.baseUrl,
+        SAVIA_TOKEN: TOKEN,
+      });
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, "");
+    } finally {
+      await fakeApi.close();
+    }
+  });
+});
+
 test("auth-status:corrupt-credentials-file-is-a-clear-error", () =>
   withTempDir((dir) => {
     writeFileSync(join(dir, "credentials.json"), "{not json", { mode: 0o600 });

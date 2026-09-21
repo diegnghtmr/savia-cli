@@ -4,7 +4,7 @@ import { InvalidTokenError } from "../credentials/errors.mjs";
 import { resolveCredentialStore } from "../credentials/resolve-store.mjs";
 import { accountKeyFor } from "../credentials/store.mjs";
 import { isValidCliToken, type StoredCredential } from "../credentials/token.mjs";
-import { resolveBaseUrl } from "../http/base-url.mjs";
+import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { getJsonWithAuth } from "../http/client.mjs";
 import { NotAuthenticatedError } from "../http/errors.mjs";
 import { formatHttpError } from "../http/format-error.mjs";
@@ -86,8 +86,7 @@ async function resolveToken(baseUrl: URL): Promise<ResolvedToken | undefined | "
  */
 export async function runAuthStatus(): Promise<CommandResult> {
   try {
-    const configuredBaseUrl = await getConfigValue("api_url");
-    const baseUrl = resolveBaseUrl({ env: process.env, configuredBaseUrl });
+    const baseUrl = await resolveEffectiveBaseUrl(process.env, () => getConfigValue("api_url"));
 
     const resolved = await resolveToken(baseUrl);
     if (resolved === "invalid-env-token") throw new InvalidTokenError("SAVIA_TOKEN");

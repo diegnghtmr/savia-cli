@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,37 +11,13 @@ import {
   problemHandler,
   startFakeApi,
 } from "../support/fake-api.mjs";
+import { runCliAsync as run } from "../support/run-cli.mjs";
 
-const cli = new URL("../../dist/cli.mjs", import.meta.url);
-
-// The fake API server lives in this same test process. `spawnSync` would
-// block this process's event loop for the whole child lifetime, so the fake
-// server could never accept the child's connection -- an async `spawn` is
-// required here so both processes make progress concurrently.
-// `env: { SAVIA_API_URL: undefined, ... }` lets a test explicitly unset a
-// variable it might otherwise inherit; Node stringifies `undefined` env
-// values to the literal "undefined" rather than dropping the key, so those
-// keys are deleted here instead of being spread straight into the child.
-function mergedEnv(env) {
-  const merged = { ...process.env, ...env };
-  for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
-  return merged;
-}
-
-const run = (args, env = {}) =>
-  new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli.pathname, ...args], { env: mergedEnv(env) });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.once("error", reject);
-    child.once("close", (status) => resolve({ status, stdout, stderr }));
-  });
+// Root, not the effective UID a container may report; only an actual root
+// process can read a file with permission bits removed, which would make
+// the EACCES regression test below silently no-op instead of proving
+// anything.
+const isRoot = process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() === 0;
 
 test("api-ping:healthy-response", async () => {
   const fakeApi = await startFakeApi(healthyHandler);
@@ -162,8 +137,23 @@ test("api-ping:health-body-wrong-status-value-is-unexpected", async () => {
   }
 });
 
-test("api-ping:ipv6-bracketed-loopback-accepted", async () => {
-  const fakeApi = await startFakeApi(healthyHandler, "::1");
+test("api-ping:ipv6-bracketed-loopback-accepted", async (t) => {
+  // T2 advisory (R3-ipv6-loopback-rejected): a host without IPv6 enabled
+  // (some CI containers, sandboxes) fails this bind with EADDRNOTAVAIL or
+  // similar rather than exercising the behavior under test, which is the
+  // CLI's own bracketed-IPv6 handling, not this host's networking stack.
+  // Skip cleanly instead of failing the suite on an unrelated host limit.
+  let fakeApi;
+  try {
+    fakeApi = await startFakeApi(healthyHandler, "::1");
+  } catch (error) {
+    const code = error && typeof error === "object" ? error.code : undefined;
+    if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT" || code === "ENOTSUP" || code === "EPROTONOSUPPORT") {
+      t.skip(`host cannot bind an IPv6 loopback socket (${code})`);
+      return;
+    }
+    throw error;
+  }
   try {
     const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
     assert.equal(result.status, 0);
@@ -248,6 +238,46 @@ test("api-ping:corrupt-config-file-is-a-clear-error-not-internal-failure", async
     rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test("api-ping:env-set-ignores-an-unreadable-config-file", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "savia-config-"));
+  try {
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(configDir, "config.json"), "{not json", { mode: 0o600 });
+    const fakeApi = await startFakeApi(healthyHandler);
+    try {
+      const result = await run(["api", "ping"], { SAVIA_CONFIG_DIR: configDir, SAVIA_API_URL: fakeApi.baseUrl });
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, "");
+      assert.match(result.stdout, /^status: ok\ntime: .+\n$/);
+    } finally {
+      await fakeApi.close();
+    }
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test(
+  "api-ping:unreadable-config-file-eacces-is-a-clear-error-not-internal-failure",
+  { skip: process.platform === "win32" || isRoot },
+  async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "savia-config-"));
+    const configPath = join(configDir, "config.json");
+    try {
+      mkdirSync(configDir, { recursive: true, mode: 0o700 });
+      writeFileSync(configPath, JSON.stringify({ api_url: "https://example.savia.internal" }), { mode: 0o600 });
+      chmodSync(configPath, 0o000);
+      const result = await run(["api", "ping"], { SAVIA_CONFIG_DIR: configDir, SAVIA_API_URL: undefined });
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /^Error: could not read config file at .+: permission denied\n$/);
+    } finally {
+      chmodSync(configPath, 0o600);
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("api-ping:times-out", async () => {
   const fakeApi = await startFakeApi(delayedHandler(200, healthyHandler));

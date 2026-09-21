@@ -1,6 +1,6 @@
 import type { CommandResult } from "../command-result.mjs";
 import { getConfigValue } from "../config/store.mjs";
-import { resolveBaseUrl } from "../http/base-url.mjs";
+import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { getJson } from "../http/client.mjs";
 import { UnexpectedResponseError } from "../http/errors.mjs";
 import { formatHttpError } from "../http/format-error.mjs";
@@ -34,8 +34,7 @@ function formatError(error: unknown): string {
 export async function runApiPing(): Promise<CommandResult> {
   try {
     const timeoutMs = resolveTimeoutMs(process.env);
-    const configuredBaseUrl = await getConfigValue("api_url");
-    const baseUrl = resolveBaseUrl({ env: process.env, configuredBaseUrl });
+    const baseUrl = await resolveEffectiveBaseUrl(process.env, () => getConfigValue("api_url"));
     const body = await getJson<unknown>(baseUrl, "/health", { timeoutMs });
     if (!isHealthResponse(body)) throw new UnexpectedResponseError(200);
     return { stdout: `status: ${body.status}\ntime: ${body.time}\n`, stderr: "", exitCode: 0 };

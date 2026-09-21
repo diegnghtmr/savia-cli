@@ -73,6 +73,24 @@ export class NotAuthenticatedError extends Error {
   }
 }
 
+/**
+ * The API is rate-limiting this client (a 429 response, `TooManyRequests`
+ * in docs/savia-openapi.yaml). `retryAfterMs` is derived from the
+ * `Retry-After` header (seconds, per `components/headers/RetryAfter`);
+ * checked ahead of any problem+json parsing so a 429 is never mistaken for
+ * a generic ApiProblemError, since callers that retry (like the CLI device
+ * token poll, T4) need this dedicated shape to read the wait time from.
+ */
+export class RateLimitedError extends Error {
+  readonly retryAfterMs: number;
+
+  constructor(retryAfterMs: number) {
+    super(`rate limited; retry after ${retryAfterMs}ms`);
+    this.name = "RateLimitedError";
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 /** The response was neither a success JSON body nor a problem+json error body. */
 export class UnexpectedResponseError extends Error {
   readonly status: number;

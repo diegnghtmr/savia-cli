@@ -91,6 +91,16 @@ test("auth-logout:falls-back-to-file-with-a-warning-when-no-keychain-tool-is-on-
     assert.match(result.stderr, /^Warning: no secret-tool was found on PATH; the token is stored unencrypted\.\n$/);
   }));
 
+test("auth-logout:env-api-url-ignores-an-unreadable-config-file", () =>
+  withTempDir((dir) => {
+    writeFileSync(join(dir, "config.json"), "{not json", { mode: 0o600 });
+    const result = run(["auth", "logout"], { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: "https://example.savia.internal" });
+    assert.deepEqual(
+      [result.status, result.stdout, result.stderr],
+      [0, "Already logged out of https://example.savia.internal.\n", ""],
+    );
+  }));
+
 test("auth-logout:only-removes-the-current-api-url-account", () =>
   withTempDir((dir) => {
     writeFileSync(

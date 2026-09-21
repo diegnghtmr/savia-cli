@@ -1,5 +1,6 @@
-import { ConfigReadError } from "../config/store.mjs";
+import { ConfigDirectoryError, ConfigReadError } from "../config/store.mjs";
 import {
+  CredentialDirectoryError,
   CredentialReadError,
   InvalidCredentialStoreOverrideError,
   InvalidTokenError,
@@ -10,6 +11,7 @@ import {
   ApiProblemError,
   NetworkError,
   NotAuthenticatedError,
+  RateLimitedError,
   TimeoutError,
   UnexpectedResponseError,
 } from "./errors.mjs";
@@ -28,12 +30,17 @@ export function formatHttpError(error: unknown): string | undefined {
   if (error instanceof InvalidBaseUrlError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidTimeoutError) return `Error: ${error.message}\n`;
   if (error instanceof ConfigReadError) return `Error: ${error.message}\n`;
+  if (error instanceof ConfigDirectoryError) return `Error: ${error.message}\n`;
   if (error instanceof CredentialReadError) return `Error: ${error.message}\n`;
+  if (error instanceof CredentialDirectoryError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidCredentialStoreOverrideError) return `Error: ${error.message}\n`;
   if (error instanceof InvalidTokenError) return `Error: ${error.message}\n`;
   if (error instanceof KeychainUnavailableError) return `Error: ${error.message}\n`;
   if (error instanceof NotAuthenticatedError) return `Error: ${error.message}\n`;
   if (error instanceof ApiProblemError) return `Error: ${error.message}\n`;
+  if (error instanceof RateLimitedError) {
+    return `Error: the Savia API is rate limiting this client; retry after ${Math.ceil(error.retryAfterMs / 1000)}s.\n`;
+  }
   if (error instanceof TimeoutError) return `Error: request to the Savia API ${error.message}\n`;
   if (error instanceof NetworkError) return `Error: could not reach the Savia API: ${error.message}\n`;
   if (error instanceof UnexpectedResponseError) return `Error: the Savia API returned an ${error.message}\n`;
