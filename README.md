@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API; it does not provide finance, identity, workspace, SDK, or remote-data behavior.
+Local executable and thin client of the Savia API; it does not provide finance, identity, SDK, or remote-data behavior.
 
 ## Install
 
@@ -28,18 +28,24 @@ Usage:
   savia auth status
   savia auth logout
   savia auth login [--scope <scope>]...
+  savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]
+  savia workspace use <id|name> [--output table|json|csv] [--quiet]
+  savia workspace show [<id>] [--output table|json|csv] [--quiet]
 
 Commands:
-  doctor        Show local runtime diagnostics.
-  api ping      Check API connectivity (GET /health).
-  config get    Print a stored config value.
-  config set    Store a config value.
-  config unset  Remove a stored config value.
-  config list   List stored config values.
-  config path   Print the config file path.
-  auth status   Show whether the CLI is authenticated.
-  auth logout   Remove the stored Savia CLI credential.
-  auth login    Log in via device authorization.
+  doctor         Show local runtime diagnostics.
+  api ping       Check API connectivity (GET /health).
+  config get     Print a stored config value.
+  config set     Store a config value.
+  config unset   Remove a stored config value.
+  config list    List stored config values.
+  config path    Print the config file path.
+  auth status    Show whether the CLI is authenticated.
+  auth logout    Remove the stored Savia CLI credential.
+  auth login     Log in via device authorization.
+  workspace list List workspaces the token can see.
+  workspace use  Set the active workspace by id or exact name.
+  workspace show Show the active (or given) workspace.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -84,10 +90,12 @@ Keys:
   absolute `http`/`https` URL, `http` only against a loopback host). Base
   URL precedence for every networked command is `SAVIA_API_URL` env var >
   config `api_url` > the built-in production default.
-- `workspace_id` — a UUID. Not read by any command in this slice; it exists
-  so it can be set ahead of the command that will consume it.
+- `workspace_id` — a UUID: the active workspace. Set by `savia workspace use`
+  (see Workspaces below); read by every workspace-scoped command as the
+  fallback under `--workspace <uuid>`.
 - `output` — the default output format, one of `table`, `json`, or `csv`.
-  Not yet consumed by any command; the shared output layer will read it.
+  Read by every product command (see Output below) as the fallback under
+  `--output`.
 
 Commands:
 
@@ -172,13 +180,85 @@ Commands:
   of no scopes at all.
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
-get/set/unset/list/path`, and `auth status/logout/login` succeed. Other
-invocations print the generic usage error to stderr and exit `2`; internal
-failures print a generic error and exit `1`; "not authenticated" (see
-`auth status` above) exits `3`; `auth login` additionally exits `4` when
-the device authorization was denied, `5` when it expired before approval,
-and `130` when cancelled with Ctrl+C. Successful commands exit `0` with no
-stderr.
+get/set/unset/list/path`, `auth status/logout/login`, and `workspace
+list/use/show` succeed. Other invocations print the generic usage error to
+stderr and exit `2`; internal failures print a generic error and exit `1`;
+"not authenticated" (see `auth status` above) exits `3`; `auth login`
+additionally exits `4` when the device authorization was denied, `5` when it
+expired before approval, and `130` when cancelled with Ctrl+C. Successful
+commands exit `0` with no stderr. See Output and exit codes below for the
+full table (`6`-`10`), which every networked command shares.
+
+### Output and exit codes
+
+Every product command past `auth`/`config` (`savia workspace list/use/show`
+here; every T6-T12 command after it) shares the same small flag/rendering
+layer:
+
+- `--output table|json|csv` — selects the renderer for a successful result;
+  default is config `output`, else `table`. Table is aligned columns with a
+  header row and no ANSI colors. JSON is the API's own payload items,
+  pretty-printed with their received key order -- never reformatted or
+  reshaped. CSV is RFC 4180 field quoting with a header row. Money and dates
+  in table/CSV output are formatted with `Intl`, using the locale from
+  `LC_ALL`/`LC_MESSAGES`/`LANG` (first one set, POSIX `C`/`POSIX` treated as
+  unset), falling back to `en-US` -- JSON output is never touched by this,
+  since it stays raw.
+- `--quiet` — prints nothing on success except what a script needs: for a
+  list command, just each item's id, one per line.
+- `--workspace <uuid>` — overrides config `workspace_id` for a
+  workspace-scoped call (`X-Workspace-Id`). Neither set is a clear error:
+  "no active workspace — run 'savia workspace use \<id>'".
+- A list operation backed by the contract's `cursor`/`PageInfo` pagination
+  additionally takes `--cursor <c>` (fetch exactly that one page),
+  `--all` (follow every page until exhausted, capped at 1000 pages so a
+  non-converging server cannot hang the CLI forever), and `--limit <n>`
+  (page size, when the operation supports it). Without `--all`, the next
+  page's cursor is printed to stderr when more pages exist.
+- An unknown flag is an invocation error (exit `2`) naming exactly that
+  flag, e.g. `Error: unknown flag: --bogus`.
+
+A `application/problem+json` error from the API is printed as `Error:
+<title>: <detail> (code <code>, trace <traceId>)` (the trailing `: <detail>`
+is omitted when the response has none), with the required scope appended
+when a `403` body names one, and maps to an exit code from this table
+(defined once here, used by every command):
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | Generic failure |
+| `2` | Invalid invocation |
+| `3` | Not authenticated |
+| `4` | Device authorization denied (`auth login` only) |
+| `5` | Device authorization expired/timed out (`auth login` only) |
+| `6` | Forbidden (`403`, e.g. missing CLI scope) |
+| `7` | Not found (`404`) |
+| `8` | Conflict or validation (`409`/`422`) |
+| `9` | Rate limited (`429`) |
+| `10` | Server error (`5xx`) |
+| `130` | Cancelled (`SIGINT`, `auth login` only) |
+
+### Workspaces
+
+`docs/savia-openapi.yaml`'s `listWorkspaces`/`getWorkspace` back these
+commands; neither is a workspace-scoped operation itself (no
+`X-Workspace-Id` is sent), since they are exactly how a workspace gets
+selected in the first place.
+
+- `savia workspace list` — lists every workspace the token can see, table
+  columns `ID`, `NAME`, `ROLE`, `CURRENCY`, and `ACTIVE` (`*` marks the one
+  matching config `workspace_id`); `--output json` prints the raw API items
+  without the `ACTIVE` marker.
+- `savia workspace use <id|name>` — resolves `<id|name>`: a UUID is used
+  directly, anything else is matched by exact name against every visible
+  workspace (zero matches is "not found", exit `7`; more than one is an
+  "ambiguous workspace name" error listing every match, exit `1`). Verifies
+  the resolved id with `GET /v1/workspaces/{id}`, stores it as config
+  `workspace_id`, and prints the selected workspace.
+- `savia workspace show [<id>]` — shows the given workspace, or the active
+  one (config `workspace_id`) when none is given; a clear error (exit `1`)
+  when neither is available, checked before any network call.
 
 ## Environment variables
 

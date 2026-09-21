@@ -171,3 +171,68 @@ function drain(req, next) {
   req.on("data", () => {});
   req.on("end", next);
 }
+
+/**
+ * A stateful in-process fake for `GET /v1/workspaces` (listWorkspaces) and
+ * `GET /v1/workspaces/{workspaceId}` (getWorkspace), for `savia workspace
+ * list/use/show` (T5). `workspaces` is the full backing list; listing pages
+ * through it via an index-string cursor (opaque to the CLI, per
+ * `components/parameters/Cursor`'s "opaque cursor" contract -- the CLI must
+ * never parse it) and `limit` (default 50, mirroring the contract's
+ * `components/parameters/Limit` default). `token`, when set, is the exact
+ * bearer token every request must present or get a 401.
+ */
+export function workspacesHandler({ token, workspaces = [] } = {}) {
+  return (req, res) => {
+    if (token !== undefined && req.headers.authorization !== `Bearer ${token}`) {
+      sendJson(res, 401, "application/problem+json", {
+        type: "about:blank",
+        title: "Unauthorized",
+        status: 401,
+        code: "unauthorized",
+        traceId: "fake-trace-401",
+      });
+      return;
+    }
+
+    const url = new URL(req.url, "http://fake-savia-api.internal");
+
+    if (req.method === "GET" && url.pathname === "/v1/workspaces") {
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 50;
+      const start = url.searchParams.has("cursor") ? Number(url.searchParams.get("cursor")) : 0;
+      const page = workspaces.slice(start, start + limit);
+      const nextIndex = start + limit;
+      const hasNextPage = nextIndex < workspaces.length;
+      sendJson(res, 200, "application/json", {
+        items: page,
+        pageInfo: { nextCursor: hasNextPage ? String(nextIndex) : null, hasNextPage },
+      });
+      return;
+    }
+
+    const match = /^\/v1\/workspaces\/([^/]+)$/.exec(url.pathname);
+    if (req.method === "GET" && match) {
+      const workspace = workspaces.find((candidate) => candidate.id === match[1]);
+      if (workspace === undefined) {
+        sendJson(res, 404, "application/problem+json", {
+          type: "about:blank",
+          title: "Not Found",
+          status: 404,
+          code: "not_found",
+          traceId: "fake-trace-404",
+        });
+        return;
+      }
+      sendJson(res, 200, "application/json", workspace);
+      return;
+    }
+
+    sendJson(res, 404, "application/problem+json", {
+      type: "about:blank",
+      title: "Not Found",
+      status: 404,
+      code: "not_found",
+      traceId: "fake-trace-404",
+    });
+  };
+}

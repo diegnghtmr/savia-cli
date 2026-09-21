@@ -15,12 +15,15 @@ const authored = [
   "package.json",
   "pnpm-lock.yaml",
   "src/cli.mts",
+  "src/cli/args.mts",
+  "src/cli/product-args.mts",
   "src/command-result.mts",
   "src/commands/api-ping.mts",
   "src/commands/auth-login.mts",
   "src/commands/auth-logout.mts",
   "src/commands/auth-status.mts",
   "src/commands/config.mts",
+  "src/commands/workspace.mts",
   "src/config/paths.mts",
   "src/config/schema.mts",
   "src/config/store.mts",
@@ -31,14 +34,19 @@ const authored = [
   "src/credentials/path-lookup.mts",
   "src/credentials/process-runner.mts",
   "src/credentials/resolve-store.mts",
+  "src/credentials/resolve-token.mts",
   "src/credentials/store.mts",
   "src/credentials/token.mts",
   "src/credentials/windows-keychain-store.mts",
+  "src/http/authenticated-request.mts",
   "src/http/base-url.mts",
   "src/http/client.mts",
   "src/http/errors.mts",
   "src/http/format-error.mts",
+  "src/http/pagination.mts",
   "src/http/timeout.mts",
+  "src/output/intl-format.mts",
+  "src/output/render.mts",
   "src/version.mts",
   "test/cli.test.mjs",
   "test/commands/api-ping.test.mjs",
@@ -96,7 +104,7 @@ test("package:installed-bin", () => {
       [invoke(fixture.path, ["--help"]).status, invoke(fixture.path, ["--help"]).stdout],
       [
         0,
-        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n  auth status   Show whether the CLI is authenticated.\n  auth logout   Remove the stored Savia CLI credential.\n  auth login    Log in via device authorization.\n",
+        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n  savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]\n  savia workspace use <id|name> [--output table|json|csv] [--quiet]\n  savia workspace show [<id>] [--output table|json|csv] [--quiet]\n\nCommands:\n  doctor         Show local runtime diagnostics.\n  api ping       Check API connectivity (GET /health).\n  config get     Print a stored config value.\n  config set     Store a config value.\n  config unset   Remove a stored config value.\n  config list    List stored config values.\n  config path    Print the config file path.\n  auth status    Show whether the CLI is authenticated.\n  auth logout    Remove the stored Savia CLI credential.\n  auth login     Log in via device authorization.\n  workspace list List workspaces the token can see.\n  workspace use  Set the active workspace by id or exact name.\n  workspace show Show the active (or given) workspace.\n",
       ],
     );
   } finally {
@@ -117,20 +125,19 @@ test("audit:product-boundary", () => {
   // removed from the forbidden-word list. T3 relaxation: `savia auth
   // status`/`savia auth logout` and the credential store they use (D4) make
   // "auth" a genuine part of this CLI now, so it is dropped here too.
-  // identity, workspace, finance, sdk, and remote stay forbidden: those
-  // product surfaces are still out of scope until their own tasks (T5+
-  // workspace, T6+ finance, T12 sdk/ai; "identity" specifically is never
-  // used by this slice, so it stays forbidden as an extra guardrail). The
-  // check is also broadened from src/cli.mts alone to every src/**/*.mts
-  // module, since the client is now split across several small cohesive
-  // files and the entrypoint alone no longer reflects the whole
-  // product-boundary surface. T4 relaxation: `savia auth login` must
-  // request and validate the literal `workspace:admin` SaviaScope value
-  // (one of the 9 enum values in docs/savia-openapi.yaml) -- that exact
-  // scope token is a narrow, sanctioned exception, carved out with a
-  // negative lookahead; every other standalone use of "workspace" (e.g. a
-  // future `savia workspace` command) stays forbidden.
-  const forbiddenWords = /\b(identity|workspace(?!:admin)|finance|sdk|remote)\b/i;
+  // identity, finance, sdk, and remote stay forbidden: those product
+  // surfaces are still out of scope until their own tasks (T6+ finance, T12
+  // sdk/ai; "identity" specifically is never used by this slice, so it
+  // stays forbidden as an extra guardrail). The check is also broadened
+  // from src/cli.mts alone to every src/**/*.mts module, since the client is
+  // now split across several small cohesive files and the entrypoint alone
+  // no longer reflects the whole product-boundary surface. T5 relaxation:
+  // `savia workspace list/use/show` (D5 Part B, src/commands/workspace.mts)
+  // make "workspace" a genuine part of this CLI now, so it is dropped from
+  // the forbidden list -- the T4-era `workspace(?!:admin)` negative
+  // lookahead is no longer needed either, since every use of the word is
+  // now legitimate.
+  const forbiddenWords = /\b(identity|finance|sdk|remote)\b/i;
   for (const file of listSourceFiles(join(root, "src"))) {
     assert.doesNotMatch(readFileSync(file, "utf8"), forbiddenWords, file);
   }
@@ -149,12 +156,15 @@ test("package:static-audit", () => {
     assert.deepEqual(entries, [
       "package/README.md",
       "package/dist/cli.mjs",
+      "package/dist/cli/args.mjs",
+      "package/dist/cli/product-args.mjs",
       "package/dist/command-result.mjs",
       "package/dist/commands/api-ping.mjs",
       "package/dist/commands/auth-login.mjs",
       "package/dist/commands/auth-logout.mjs",
       "package/dist/commands/auth-status.mjs",
       "package/dist/commands/config.mjs",
+      "package/dist/commands/workspace.mjs",
       "package/dist/config/paths.mjs",
       "package/dist/config/schema.mjs",
       "package/dist/config/store.mjs",
@@ -164,14 +174,19 @@ test("package:static-audit", () => {
       "package/dist/credentials/path-lookup.mjs",
       "package/dist/credentials/process-runner.mjs",
       "package/dist/credentials/resolve-store.mjs",
+      "package/dist/credentials/resolve-token.mjs",
       "package/dist/credentials/store.mjs",
       "package/dist/credentials/token.mjs",
       "package/dist/credentials/windows-keychain-store.mjs",
+      "package/dist/http/authenticated-request.mjs",
       "package/dist/http/base-url.mjs",
       "package/dist/http/client.mjs",
       "package/dist/http/errors.mjs",
       "package/dist/http/format-error.mjs",
+      "package/dist/http/pagination.mjs",
       "package/dist/http/timeout.mjs",
+      "package/dist/output/intl-format.mjs",
+      "package/dist/output/render.mjs",
       "package/dist/scopes.mjs",
       "package/dist/version.mjs",
       "package/package.json",
@@ -222,12 +237,17 @@ test("package:readme-parity", () => {
   // of network/API behavior (GET /health via `savia api ping`), so "network"
   // and "API" are dropped from this claim. T3 relaxation: `savia auth
   // status`/`savia auth logout` (D4) make authentication a genuine part of
-  // this CLI now, so "authentication" is dropped too. Identity, workspace,
-  // finance, SDK, and remote-data behavior remain genuinely absent until
-  // their own tasks land.
-  assert.match(readme, /does not provide finance, identity, workspace, SDK, or remote-data behavior/);
+  // this CLI now, so "authentication" is dropped too. T5 relaxation: `savia
+  // workspace list/use/show` make workspace behavior genuine too, so
+  // "workspace" is dropped from this claim as well. Identity, finance, SDK,
+  // and remote-data behavior remain genuinely absent until their own tasks
+  // land.
+  assert.match(readme, /does not provide finance, identity, SDK, or remote-data behavior/);
   assert.match(readme, /savia api ping/);
   assert.match(readme, /savia auth status/);
   assert.match(readme, /savia auth login/);
   assert.match(readme, /savia auth logout/);
+  assert.match(readme, /savia workspace list/);
+  assert.match(readme, /savia workspace use/);
+  assert.match(readme, /savia workspace show/);
 });
