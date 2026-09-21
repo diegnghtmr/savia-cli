@@ -143,6 +143,10 @@ export function createFileCredentialStore(options: ConfigPathOptions = {}): Cred
   const path = resolveCredentialsPath(options);
   return {
     name: "file (unencrypted)",
+    async validate() {
+      await ensureCredentialsDir(dirname(path));
+      await readRawCredentialsFile(path);
+    },
     async get(account) {
       const values = await readRawCredentialsFile(path);
       if (!(account in values)) return undefined;
