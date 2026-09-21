@@ -15,12 +15,28 @@ const authored = [
   "package.json",
   "pnpm-lock.yaml",
   "src/cli.mts",
+  "src/command-result.mts",
+  "src/commands/api-ping.mts",
+  "src/http/base-url.mts",
+  "src/http/client.mts",
+  "src/http/errors.mts",
+  "src/version.mts",
   "test/cli.test.mjs",
+  "test/commands/api-ping.test.mjs",
+  "test/network-sentinel.test.mjs",
   "test/package.test.mjs",
   "test/network-sentinel.mjs",
+  "test/support/fake-api.mjs",
   "tsconfig.json",
 ];
-const forbidden = /node:(http|https|net|tls|dns|dgram)|\bfetch\s*\(|https?:\/\//i;
+// T1 (savia-cli HTTP client foundation) relaxation: the CLI now legitimately
+// performs real HTTP calls (D7), so literal `fetch(` calls and `https://`
+// URLs (e.g. the default API base URL) are expected in production source and
+// no longer forbidden. Raw socket / core-HTTP modules stay forbidden: D7
+// restricts the CLI to the global `fetch` API only, never Node's lower-level
+// networking modules, keeping the zero-dependency HTTP surface small and
+// auditable.
+const forbidden = /node:(http|https|net|tls|dns|dgram)/i;
 const install = () => {
   const temp = mkdtempSync(join(tmpdir(), "savia-pack-"));
   execFileSync("pnpm", ["pack", "--pack-destination", temp], { cwd: root });
@@ -52,18 +68,36 @@ test("package:installed-bin", () => {
       [invoke(fixture.path, ["--help"]).status, invoke(fixture.path, ["--help"]).stdout],
       [
         0,
-        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n\nCommands:\n  doctor  Show local runtime diagnostics.\n",
+        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n\nCommands:\n  doctor    Show local runtime diagnostics.\n  api ping  Check API connectivity (GET /health).\n",
       ],
     );
   } finally {
     rmSync(fixture.temp, { recursive: true, force: true });
   }
 });
-test("audit:product-boundary", () =>
-  assert.doesNotMatch(
-    readFileSync(join(root, "src/cli.mts"), "utf8"),
-    /\b(http|api|auth|identity|workspace|finance|sdk|remote)\b/i,
-  ));
+function listSourceFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const entryPath = join(dir, entry.name);
+    if (entry.isDirectory()) return listSourceFiles(entryPath);
+    return entry.name.endsWith(".mts") ? [entryPath] : [];
+  });
+}
+
+test("audit:product-boundary", () => {
+  // T1 relaxation: the CLI now legitimately performs HTTP calls and exposes
+  // an `api ping` command (D7, ADR-0013 slice T1), so "http" and "api" are
+  // removed from the forbidden-word list. auth, identity, workspace,
+  // finance, sdk, and remote stay forbidden: those product surfaces are
+  // still out of scope until their own tasks (T3+ auth, T5+ workspace,
+  // T6+ finance, T12 sdk/ai). The check is also broadened from src/cli.mts
+  // alone to every src/**/*.mts module, since the client is now split
+  // across several small cohesive files and the entrypoint alone no longer
+  // reflects the whole product-boundary surface.
+  const forbiddenWords = /\b(auth|identity|workspace|finance|sdk|remote)\b/i;
+  for (const file of listSourceFiles(join(root, "src"))) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), forbiddenWords, file);
+  }
+});
 test("package:static-audit", () => {
   const fixture = install();
   try {
@@ -75,7 +109,17 @@ test("package:static-audit", () => {
     assert.doesNotMatch(production, forbidden);
     assert.match(readFileSync(join(root, "test/network-sentinel.mjs"), "utf8"), /network blocked/);
     const entries = execFileSync("tar", ["-tf", fixture.tarball], { encoding: "utf8" }).trim().split("\n").sort();
-    assert.deepEqual(entries, ["package/README.md", "package/dist/cli.mjs", "package/package.json"]);
+    assert.deepEqual(entries, [
+      "package/README.md",
+      "package/dist/cli.mjs",
+      "package/dist/command-result.mjs",
+      "package/dist/commands/api-ping.mjs",
+      "package/dist/http/base-url.mjs",
+      "package/dist/http/client.mjs",
+      "package/dist/http/errors.mjs",
+      "package/dist/version.mjs",
+      "package/package.json",
+    ]);
     const packed = entries
       .map((entry) => execFileSync("tar", ["-xOf", fixture.tarball, entry], { encoding: "utf8" }))
       .join("\n");
@@ -116,8 +160,11 @@ test("process:network-zero-matrix", () => {
 test("package:readme-parity", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
   assert.match(readme, /network: disabled/);
-  assert.match(
-    readme,
-    /does not provide finance, network, API, authentication, identity, workspace, SDK, or remote-data behavior/,
-  );
+  // T1 relaxation: the CLI now legitimately provides a single narrow slice
+  // of network/API behavior (GET /health via `savia api ping`), so "network"
+  // and "API" are dropped from this claim. Authentication, identity,
+  // workspace, finance, SDK, and remote-data behavior remain genuinely
+  // absent until their own tasks land.
+  assert.match(readme, /does not provide finance, authentication, identity, workspace, SDK, or remote-data behavior/);
+  assert.match(readme, /savia api ping/);
 });

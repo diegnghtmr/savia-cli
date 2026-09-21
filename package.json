@@ -20,7 +20,7 @@
     "lint": "biome lint .",
     "typecheck": "tsc --noEmit",
     "build": "rm -rf dist && tsc && chmod +x dist/cli.mjs",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test 'test/**/*.test.mjs'",
     "quality": "pnpm install --frozen-lockfile && pnpm run format-check && pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test"
   },
   "devDependencies": {

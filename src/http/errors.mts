@@ -1,0 +1,109 @@
+export interface FieldViolation {
+  field: string;
+  code: string;
+  message: string;
+}
+
+export interface ApiProblemInit {
+  status: number;
+  code: string;
+  title: string;
+  detail?: string;
+  traceId: string;
+  errors?: readonly FieldViolation[];
+}
+
+/** A parsed `application/problem+json` error, per components.schemas.ProblemDetails. */
+export class ApiProblemError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly traceId: string;
+  readonly errors: readonly FieldViolation[];
+
+  constructor(init: ApiProblemInit) {
+    const summary = `${init.title} (${init.code})`;
+    super(init.detail ? `${summary}: ${init.detail}` : summary);
+    this.name = "ApiProblemError";
+    this.status = init.status;
+    this.code = init.code;
+    this.title = init.title;
+    this.detail = init.detail;
+    this.traceId = init.traceId;
+    this.errors = init.errors ?? [];
+  }
+}
+
+/**
+ * A transport-level failure: the request never produced a response (DNS
+ * failure, connection refused, connection reset, and similar). Its message
+ * is built only from the underlying transport error, never from anything we
+ * sent -- request headers (including a future Authorization header) are
+ * never interpolated into an error message anywhere in this module.
+ */
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NetworkError";
+  }
+}
+
+/** The request was aborted because it exceeded its timeout. */
+export class TimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(`timed out after ${timeoutMs}ms`);
+    this.name = "TimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/** The response was neither a success JSON body nor a problem+json error body. */
+export class UnexpectedResponseError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`unexpected response (status ${status})`);
+    this.name = "UnexpectedResponseError";
+    this.status = status;
+  }
+}
+
+function hasStringField(value: Record<string, unknown>, field: string): boolean {
+  return typeof value[field] === "string";
+}
+
+function isFieldViolation(value: unknown): value is FieldViolation {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasStringField(value as Record<string, unknown>, "field") &&
+    hasStringField(value as Record<string, unknown>, "code") &&
+    hasStringField(value as Record<string, unknown>, "message")
+  );
+}
+
+/**
+ * Validates a parsed JSON body against the required ProblemDetails fields
+ * (title, status, code, traceId) before trusting it as an ApiProblemError.
+ * Returns undefined for anything that does not match, so the caller can fall
+ * back to UnexpectedResponseError instead of throwing on malformed data.
+ */
+export function parseProblemDetails(status: number, body: unknown): ApiProblemError | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const record = body as Record<string, unknown>;
+  if (!hasStringField(record, "title") || !hasStringField(record, "code") || !hasStringField(record, "traceId")) {
+    return undefined;
+  }
+  const errors = Array.isArray(record.errors) ? record.errors.filter(isFieldViolation) : [];
+  return new ApiProblemError({
+    status,
+    code: record.code as string,
+    title: record.title as string,
+    detail: typeof record.detail === "string" ? record.detail : undefined,
+    traceId: record.traceId as string,
+    errors,
+  });
+}

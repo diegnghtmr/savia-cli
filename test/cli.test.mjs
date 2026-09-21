@@ -8,7 +8,7 @@ import test from "node:test";
 const root = new URL("../", import.meta.url);
 const cli = new URL("../dist/cli.mjs", import.meta.url);
 const help =
-  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n\nCommands:\n  doctor  Show local runtime diagnostics.\n";
+  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n\nCommands:\n  doctor    Show local runtime diagnostics.\n  api ping  Check API connectivity (GET /health).\n";
 const invalid = "Error: invalid invocation.\nRun 'savia --help' for usage.\n";
 const run = (args, options = {}) =>
   spawnSync(process.execPath, [cli.pathname, ...args], { encoding: "utf8", ...options });
@@ -43,6 +43,9 @@ test("process:invalid-generic-matrix", () => {
     ["doctor", "extra"],
     ["--help", "extra"],
     ["unknown", "SECRET=do-not-leak"],
+    ["api"],
+    ["api", "unknown"],
+    ["api", "ping", "extra"],
   ])
     equal(args, [2, "", invalid]);
 });
