@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { runCli, runCliAsync } from "./run-cli.mjs";
 
@@ -50,6 +50,20 @@ test("run-cli-async:respects-an-explicit-savia-config-dir", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("run-cli:cleans-up-the-hermetic-temp-dir-it-creates-after-the-process-closes", () => {
+  const result = runCli(["config", "path"]);
+  assert.equal(result.status, 0);
+  const hermeticDir = dirname(result.stdout.trim());
+  assert.equal(existsSync(hermeticDir), false);
+});
+
+test("run-cli-async:cleans-up-the-hermetic-temp-dir-it-creates-after-the-process-closes", async () => {
+  const result = await runCliAsync(["config", "path"]);
+  assert.equal(result.status, 0);
+  const hermeticDir = dirname(result.stdout.trim());
+  assert.equal(existsSync(hermeticDir), false);
 });
 
 test("run-cli:deletes-env-keys-explicitly-set-to-undefined", () => {
