@@ -27,6 +27,7 @@ Usage:
   savia config path
   savia auth status
   savia auth logout
+  savia auth login [--scope <scope>]...
 
 Commands:
   doctor        Show local runtime diagnostics.
@@ -38,6 +39,7 @@ Commands:
   config path   Print the config file path.
   auth status   Show whether the CLI is authenticated.
   auth logout   Remove the stored Savia CLI credential.
+  auth login    Log in via device authorization.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -107,9 +109,7 @@ never an "internal failure".
 ### Authentication
 
 `savia` never accepts a token as a command-line argument, never prints one,
-and never includes one in an error message. `auth login` (the device
-authorization flow) is not implemented yet -- see `SAVIA_TOKEN` below for a
-way to authenticate CLI invocations in the meantime.
+and never includes one in an error message.
 
 Credentials are stored per API base URL (D4), so switching `api_url` (or
 `SAVIA_API_URL`) never mixes up tokens between environments. The storage
@@ -151,12 +151,32 @@ Commands:
   exits `0`). `docs/savia-openapi.yaml` has no CLI-token revocation
   endpoint today (only AI credentials, workspace invitations, and MCP
   grants have one), so this only ever deletes the local credential.
+- `savia auth login [--scope <scope>]...` — OAuth-style device
+  authorization (ADR-0019): starts a device authorization
+  (`POST /v1/cli/device/authorize`), prints the verification URL and user
+  code to stderr, then polls `POST /v1/cli/device/token` at the
+  server-given interval until it succeeds, is denied, expires, or the
+  device code's own expiry elapses locally (this CLI's fallback stop
+  condition, since the current backend answers pending, denied and
+  expired identically -- see DESIGN NOTES in the T4 delivery record). On
+  success the token is stored like any other credential (D4), keyed by
+  the current API base URL. `--no-browser` is this command's only
+  behavior: it never opens a browser, so there is no flag for it.
+  Ctrl+C cancels cleanly (exit `130`, nothing stored). The device code and
+  the token itself are never printed; only the user code and verification
+  URL are shown. `--scope` is repeatable and validated against the nine
+  `SaviaScope` values in `docs/savia-openapi.yaml`; with none given, it
+  requests the four read scopes (`accounts:read`, `transactions:read`,
+  `budgets:read`, `reports:read`) rather than the contract's own default
+  of no scopes at all.
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
-get/set/unset/list/path`, and `auth status/logout` succeed. Other
+get/set/unset/list/path`, and `auth status/logout/login` succeed. Other
 invocations print the generic usage error to stderr and exit `2`; internal
 failures print a generic error and exit `1`; "not authenticated" (see
-`auth status` above) exits `3`. Successful commands exit `0` with no
+`auth status` above) exits `3`; `auth login` additionally exits `4` when
+the device authorization was denied, `5` when it expired before approval,
+and `130` when cancelled with Ctrl+C. Successful commands exit `0` with no
 stderr.
 
 ## Environment variables
@@ -181,3 +201,7 @@ stderr.
   API call is made.
 - `SAVIA_CREDENTIAL_STORE` — overrides credential storage backend selection
   (see Authentication above). Must be `keychain` or `file`.
+- `SAVIA_AUTH_POLL_INTERVAL_MS` — test/advanced only: overrides the wait
+  between `auth login` polls (and the increment applied on a `slow_down`
+  response) instead of honoring the server-given interval. Must be a
+  non-negative integer; there is no reason to set this outside a test.

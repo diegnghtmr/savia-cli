@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import type { CommandResult } from "./command-result.mjs";
 import { runApiPing } from "./commands/api-ping.mjs";
+import { runAuthLogin } from "./commands/auth-login.mjs";
 import { runAuthLogout } from "./commands/auth-logout.mjs";
 import { runAuthStatus } from "./commands/auth-status.mjs";
 import { runConfigGet, runConfigList, runConfigPath, runConfigSet, runConfigUnset } from "./commands/config.mjs";
 import { getVersion } from "./version.mjs";
 
 const help =
-  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n  auth status   Show whether the CLI is authenticated.\n  auth logout   Remove the stored Savia CLI credential.\n";
+  "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n  auth status   Show whether the CLI is authenticated.\n  auth logout   Remove the stored Savia CLI credential.\n  auth login    Log in via device authorization.\n";
 const invalid = "Error: invalid invocation.\nRun 'savia --help' for usage.\n";
 
 function ok(stdout: string): CommandResult {
@@ -44,6 +45,7 @@ async function dispatch(): Promise<CommandResult | undefined> {
     const [, sub, ...rest] = args;
     if (sub === "status" && rest.length === 0) return runAuthStatus();
     if (sub === "logout" && rest.length === 0) return runAuthLogout();
+    if (sub === "login") return runAuthLogin(rest);
     return undefined;
   }
   return undefined;

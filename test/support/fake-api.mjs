@@ -75,3 +75,99 @@ export function delayedHandler(ms, next) {
     setTimeout(() => next(req, res), ms);
   };
 }
+
+const DEVICE_POLL_CODES = {
+  pending: "authorization_pending",
+  slow_down: "slow_down",
+  denied: "access_denied",
+  expired: "expired_token",
+};
+
+/**
+ * A stateful in-process fake for the CLI device authorization flow
+ * (POST /v1/cli/device/authorize, POST /v1/cli/device/token), for `savia
+ * auth login` (T4). `outcomes` is a queue of poll results consumed one per
+ * poll, in order; the last entry repeats for every poll past the end of the
+ * queue. Each entry is one of:
+ *
+ * - `"pending"`, `"slow_down"`, `"denied"`, `"expired"` -- a 400
+ *   problem+json response, per docs/savia-openapi.yaml's `pollCliDeviceToken`
+ *   (`title: "Authorization is pending, denied or expired."`). The current
+ *   reference backend (savia-backend's cli-device.controller.ts) always
+ *   sends the same flat `code: "bad-request"` for all three outcomes -- this
+ *   fake additionally supports sending the RFC 8628 standard `code` values
+ *   the CLI recognizes, so this exact suite can exercise the CLI's
+ *   forward-compatible handling of each one (see DESIGN NOTES in the T4
+ *   delivery record).
+ * - `{ rateLimited: <retryAfterSeconds> }` -- a 429 with that `Retry-After`.
+ * - `"success"` -- a 200 CliDeviceTokenResponse.
+ */
+export function deviceAuthHandler({
+  userCode = "ABCD2345",
+  verificationUri = "https://example.savia.internal/device",
+  verificationUriComplete,
+  intervalSeconds = 1,
+  expiresIn = 600,
+  scope = "accounts:read",
+  accessToken = `svt_${"a".repeat(43)}`,
+  outcomes = ["success"],
+} = {}) {
+  const deviceCode = "fake-device-code";
+  let cursor = 0;
+  return (req, res) => {
+    if (req.method === "POST" && req.url === "/v1/cli/device/authorize") {
+      drain(req, () => {
+        const body = { deviceCode, userCode, verificationUri, expiresIn, interval: intervalSeconds };
+        if (verificationUriComplete !== undefined) body.verificationUriComplete = verificationUriComplete;
+        sendJson(res, 200, "application/json", body);
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/cli/device/token") {
+      drain(req, () => {
+        const outcome = outcomes[Math.min(cursor, outcomes.length - 1)];
+        cursor++;
+        if (outcome === "success") {
+          sendJson(res, 200, "application/json", { accessToken, tokenType: "Bearer", expiresIn: 2_592_000, scope });
+          return;
+        }
+        if (typeof outcome === "object" && outcome !== null && "rateLimited" in outcome) {
+          res.writeHead(429, {
+            "content-type": "application/problem+json",
+            "retry-after": String(outcome.rateLimited),
+          });
+          res.end(
+            JSON.stringify({
+              type: "about:blank",
+              title: "Rate limit exceeded",
+              status: 429,
+              code: "bad-request",
+              traceId: "fake-trace-429",
+            }),
+          );
+          return;
+        }
+        sendJson(res, 400, "application/problem+json", {
+          type: "about:blank",
+          title: "Authorization is pending, denied or expired.",
+          status: 400,
+          code: DEVICE_POLL_CODES[outcome] ?? outcome,
+          traceId: "fake-trace-400",
+        });
+      });
+      return;
+    }
+    sendJson(res, 404, "application/problem+json", {
+      type: "about:blank",
+      title: "Not Found",
+      status: 404,
+      code: "not_found",
+      traceId: "fake-trace-404",
+    });
+  };
+}
+
+function drain(req, next) {
+  req.on("data", () => {});
+  req.on("end", next);
+}

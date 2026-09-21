@@ -17,12 +17,14 @@ const authored = [
   "src/cli.mts",
   "src/command-result.mts",
   "src/commands/api-ping.mts",
+  "src/commands/auth-login.mts",
   "src/commands/auth-logout.mts",
   "src/commands/auth-status.mts",
   "src/commands/config.mts",
   "src/config/paths.mts",
   "src/config/schema.mts",
   "src/config/store.mts",
+  "src/scopes.mts",
   "src/credentials/errors.mts",
   "src/credentials/file-store.mts",
   "src/credentials/linux-keychain-store.mts",
@@ -40,6 +42,7 @@ const authored = [
   "src/version.mts",
   "test/cli.test.mjs",
   "test/commands/api-ping.test.mjs",
+  "test/commands/auth-login.test.mjs",
   "test/commands/auth-logout.test.mjs",
   "test/commands/auth-status.test.mjs",
   "test/commands/config.test.mjs",
@@ -93,7 +96,7 @@ test("package:installed-bin", () => {
       [invoke(fixture.path, ["--help"]).status, invoke(fixture.path, ["--help"]).stdout],
       [
         0,
-        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n  auth status   Show whether the CLI is authenticated.\n  auth logout   Remove the stored Savia CLI credential.\n",
+        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n\nCommands:\n  doctor        Show local runtime diagnostics.\n  api ping      Check API connectivity (GET /health).\n  config get    Print a stored config value.\n  config set    Store a config value.\n  config unset  Remove a stored config value.\n  config list   List stored config values.\n  config path   Print the config file path.\n  auth status   Show whether the CLI is authenticated.\n  auth logout   Remove the stored Savia CLI credential.\n  auth login    Log in via device authorization.\n",
       ],
     );
   } finally {
@@ -121,8 +124,13 @@ test("audit:product-boundary", () => {
   // check is also broadened from src/cli.mts alone to every src/**/*.mts
   // module, since the client is now split across several small cohesive
   // files and the entrypoint alone no longer reflects the whole
-  // product-boundary surface.
-  const forbiddenWords = /\b(identity|workspace|finance|sdk|remote)\b/i;
+  // product-boundary surface. T4 relaxation: `savia auth login` must
+  // request and validate the literal `workspace:admin` SaviaScope value
+  // (one of the 9 enum values in docs/savia-openapi.yaml) -- that exact
+  // scope token is a narrow, sanctioned exception, carved out with a
+  // negative lookahead; every other standalone use of "workspace" (e.g. a
+  // future `savia workspace` command) stays forbidden.
+  const forbiddenWords = /\b(identity|workspace(?!:admin)|finance|sdk|remote)\b/i;
   for (const file of listSourceFiles(join(root, "src"))) {
     assert.doesNotMatch(readFileSync(file, "utf8"), forbiddenWords, file);
   }
@@ -143,6 +151,7 @@ test("package:static-audit", () => {
       "package/dist/cli.mjs",
       "package/dist/command-result.mjs",
       "package/dist/commands/api-ping.mjs",
+      "package/dist/commands/auth-login.mjs",
       "package/dist/commands/auth-logout.mjs",
       "package/dist/commands/auth-status.mjs",
       "package/dist/commands/config.mjs",
@@ -163,6 +172,7 @@ test("package:static-audit", () => {
       "package/dist/http/errors.mjs",
       "package/dist/http/format-error.mjs",
       "package/dist/http/timeout.mjs",
+      "package/dist/scopes.mjs",
       "package/dist/version.mjs",
       "package/package.json",
     ]);
@@ -218,5 +228,6 @@ test("package:readme-parity", () => {
   assert.match(readme, /does not provide finance, identity, workspace, SDK, or remote-data behavior/);
   assert.match(readme, /savia api ping/);
   assert.match(readme, /savia auth status/);
+  assert.match(readme, /savia auth login/);
   assert.match(readme, /savia auth logout/);
 });
