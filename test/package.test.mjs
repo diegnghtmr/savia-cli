@@ -21,6 +21,15 @@ const authored = [
   "src/config/paths.mts",
   "src/config/schema.mts",
   "src/config/store.mts",
+  "src/credentials/errors.mts",
+  "src/credentials/file-store.mts",
+  "src/credentials/linux-keychain-store.mts",
+  "src/credentials/path-lookup.mts",
+  "src/credentials/process-runner.mts",
+  "src/credentials/resolve-store.mts",
+  "src/credentials/store.mts",
+  "src/credentials/token.mts",
+  "src/credentials/windows-keychain-store.mts",
   "src/http/base-url.mts",
   "src/http/client.mts",
   "src/http/errors.mts",
@@ -29,10 +38,13 @@ const authored = [
   "test/cli.test.mjs",
   "test/commands/api-ping.test.mjs",
   "test/commands/config.test.mjs",
+  "test/credentials/keychain-store.test.mjs",
+  "test/credentials/resolve-store.test.mjs",
   "test/network-sentinel.test.mjs",
   "test/package.test.mjs",
   "test/network-sentinel.mjs",
   "test/support/fake-api.mjs",
+  "test/support/fake-secret-tool.mjs",
   "tsconfig.json",
 ];
 // T1 (savia-cli HTTP client foundation) relaxation: the CLI now legitimately
@@ -92,14 +104,19 @@ function listSourceFiles(dir) {
 test("audit:product-boundary", () => {
   // T1 relaxation: the CLI now legitimately performs HTTP calls and exposes
   // an `api ping` command (D7, ADR-0013 slice T1), so "http" and "api" are
-  // removed from the forbidden-word list. auth, identity, workspace,
-  // finance, sdk, and remote stay forbidden: those product surfaces are
-  // still out of scope until their own tasks (T3+ auth, T5+ workspace,
-  // T6+ finance, T12 sdk/ai). The check is also broadened from src/cli.mts
-  // alone to every src/**/*.mts module, since the client is now split
-  // across several small cohesive files and the entrypoint alone no longer
+  // removed from the forbidden-word list. T3 relaxation: the credential
+  // store (D4) legitimately talks about authentication (bearer tokens,
+  // `Authorization` headers) ahead of the `savia auth status`/`savia auth
+  // logout` commands landing in this same slice, so "auth" is dropped here
+  // too. identity, workspace, finance, sdk, and remote stay forbidden:
+  // those product surfaces are still out of scope until their own tasks
+  // (T5+ workspace, T6+ finance, T12 sdk/ai; "identity" specifically is
+  // never used by this slice, so it stays forbidden as an extra
+  // guardrail). The check is also broadened from src/cli.mts alone to
+  // every src/**/*.mts module, since the client is now split across
+  // several small cohesive files and the entrypoint alone no longer
   // reflects the whole product-boundary surface.
-  const forbiddenWords = /\b(auth|identity|workspace|finance|sdk|remote)\b/i;
+  const forbiddenWords = /\b(identity|workspace|finance|sdk|remote)\b/i;
   for (const file of listSourceFiles(join(root, "src"))) {
     assert.doesNotMatch(readFileSync(file, "utf8"), forbiddenWords, file);
   }
@@ -124,6 +141,15 @@ test("package:static-audit", () => {
       "package/dist/config/paths.mjs",
       "package/dist/config/schema.mjs",
       "package/dist/config/store.mjs",
+      "package/dist/credentials/errors.mjs",
+      "package/dist/credentials/file-store.mjs",
+      "package/dist/credentials/linux-keychain-store.mjs",
+      "package/dist/credentials/path-lookup.mjs",
+      "package/dist/credentials/process-runner.mjs",
+      "package/dist/credentials/resolve-store.mjs",
+      "package/dist/credentials/store.mjs",
+      "package/dist/credentials/token.mjs",
+      "package/dist/credentials/windows-keychain-store.mjs",
       "package/dist/http/base-url.mjs",
       "package/dist/http/client.mjs",
       "package/dist/http/errors.mjs",
