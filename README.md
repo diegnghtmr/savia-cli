@@ -62,5 +62,7 @@ with no stderr.
   point the CLI at an in-process fake API. Defaults to the production API
   (`https://api.savia.app`).
 - `SAVIA_API_TIMEOUT_MS` — overrides the default 30 second request timeout,
-  in milliseconds. Mainly useful for tests; a `--timeout` flag is planned
-  once the shared output/flags layer lands.
+  in milliseconds. Must be an integer between `1` and `300000` (5 minutes)
+  inclusive; anything else (`0`, negative, non-numeric, fractional, or over
+  the ceiling) is an invocation error. Mainly useful for tests; a `--timeout`
+  flag is planned once the shared output/flags layer lands.

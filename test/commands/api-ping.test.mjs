@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import test from "node:test";
-import { delayedHandler, healthyHandler, nonJsonHandler, problemHandler, startFakeApi } from "../support/fake-api.mjs";
+import {
+  delayedHandler,
+  healthyHandler,
+  malformedHealthHandler,
+  nonJsonHandler,
+  problemHandler,
+  startFakeApi,
+} from "../support/fake-api.mjs";
 
 const cli = new URL("../../dist/cli.mjs", import.meta.url);
 
@@ -91,6 +98,87 @@ test("api-ping:unexpected-non-json-response", async () => {
     assert.equal(result.stderr, "Error: the Savia API returned an unexpected response (status 200)\n");
   } finally {
     await fakeApi.close();
+  }
+});
+
+test("api-ping:health-body-empty-object-is-unexpected", async () => {
+  const fakeApi = await startFakeApi(malformedHealthHandler({}));
+  try {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Error: the Savia API returned an unexpected response (status 200)\n");
+  } finally {
+    await fakeApi.close();
+  }
+});
+
+test("api-ping:health-body-null-is-unexpected", async () => {
+  const fakeApi = await startFakeApi(malformedHealthHandler(null));
+  try {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Error: the Savia API returned an unexpected response (status 200)\n");
+  } finally {
+    await fakeApi.close();
+  }
+});
+
+test("api-ping:health-body-bare-number-is-unexpected", async () => {
+  const fakeApi = await startFakeApi(malformedHealthHandler(42));
+  try {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Error: the Savia API returned an unexpected response (status 200)\n");
+  } finally {
+    await fakeApi.close();
+  }
+});
+
+test("api-ping:health-body-wrong-status-value-is-unexpected", async () => {
+  const fakeApi = await startFakeApi(malformedHealthHandler({ status: "degraded", time: new Date().toISOString() }));
+  try {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Error: the Savia API returned an unexpected response (status 200)\n");
+  } finally {
+    await fakeApi.close();
+  }
+});
+
+test("api-ping:ipv6-bracketed-loopback-accepted", async () => {
+  const fakeApi = await startFakeApi(healthyHandler, "::1");
+  try {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: fakeApi.baseUrl });
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /^status: ok\ntime: .+\n$/);
+  } finally {
+    await fakeApi.close();
+  }
+});
+
+test("api-ping:timeout-env-out-of-range-rejected", async () => {
+  for (const raw of ["0", "-100", "NaN", "abc", "999999999", "1.5"]) {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: "http://127.0.0.1:1", SAVIA_API_TIMEOUT_MS: raw });
+    assert.equal(result.status, 1, raw);
+    assert.equal(result.stdout, "", raw);
+    assert.equal(
+      result.stderr,
+      `Error: SAVIA_API_TIMEOUT_MS must be an integer between 1 and 300000 (inclusive), got: ${JSON.stringify(raw)}\n`,
+      raw,
+    );
+  }
+});
+
+test("api-ping:timeout-env-boundary-values-accepted", async () => {
+  for (const raw of ["1", "300000"]) {
+    const result = await run(["api", "ping"], { SAVIA_API_URL: "http://127.0.0.1:1", SAVIA_API_TIMEOUT_MS: raw });
+    assert.equal(result.status, 1, raw);
+    assert.doesNotMatch(result.stderr, /SAVIA_API_TIMEOUT_MS/, raw);
   }
 });
 

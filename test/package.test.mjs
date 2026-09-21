@@ -20,6 +20,7 @@ const authored = [
   "src/http/base-url.mts",
   "src/http/client.mts",
   "src/http/errors.mts",
+  "src/http/timeout.mts",
   "src/version.mts",
   "test/cli.test.mjs",
   "test/commands/api-ping.test.mjs",
@@ -117,6 +118,7 @@ test("package:static-audit", () => {
       "package/dist/http/base-url.mjs",
       "package/dist/http/client.mjs",
       "package/dist/http/errors.mjs",
+      "package/dist/http/timeout.mjs",
       "package/dist/version.mjs",
       "package/package.json",
     ]);

@@ -7,16 +7,34 @@ import { createServer } from "node:http";
  *
  * @param {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => void} handler
  */
-export async function startFakeApi(handler) {
+export async function startFakeApi(handler, host = "127.0.0.1") {
   const server = createServer(handler);
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+    server.listen(0, host, resolve);
   });
   const { port } = server.address();
+  const hostForUrl = host.includes(":") ? `[${host}]` : host;
   return {
-    baseUrl: `http://127.0.0.1:${port}`,
+    baseUrl: `http://${hostForUrl}:${port}`,
     close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+/** Responds to GET /health with a body that does not match the health response schema. */
+export function malformedHealthHandler(body) {
+  return (req, res) => {
+    if (req.method === "GET" && req.url === "/health") {
+      sendJson(res, 200, "application/json", body);
+      return;
+    }
+    sendJson(res, 404, "application/problem+json", {
+      type: "about:blank",
+      title: "Not Found",
+      status: 404,
+      code: "not_found",
+      traceId: "fake-trace-404",
+    });
   };
 }
 
