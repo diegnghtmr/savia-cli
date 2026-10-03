@@ -5,6 +5,7 @@ import {
   NoActiveWorkspaceError,
   resolveWorkspaceId,
 } from "../../dist/http/authenticated-request.mjs";
+import * as authenticated from "../../dist/http/authenticated-request.mjs";
 import { startFakeApi } from "../support/fake-api.mjs";
 
 // D5's authenticated-request groundwork: Authorization is already covered by
@@ -15,6 +16,55 @@ import { startFakeApi } from "../support/fake-api.mjs";
 // workspace-scoped per docs/savia-openapi.yaml), so this is covered here
 // directly against a real fake HTTP server, exactly like
 // test/credentials/process-runner.test.mjs covers its own groundwork module.
+
+test("patch-json-workspace-scoped:one JSON PATCH with authoritative auth/workspace and optional raw If-Match", async () => {
+  assert.equal(typeof authenticated.patchJsonWorkspaceScoped, "function");
+  const requests = [];
+  const api = await startFakeApi(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (
+      req.method === "GET" &&
+      req.url === "/" &&
+      body === "" &&
+      req.headers["user-agent"] === "Go-http-client/1.1" &&
+      req.headers.authorization === undefined &&
+      req.headers["x-workspace-id"] === undefined
+    ) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    requests.push({ method: req.method, path: req.url, body, headers: req.headers });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  try {
+    const body = { institution: null, includeInNetWorth: false };
+    assert.deepEqual(
+      await authenticated.patchJsonWorkspaceScoped(
+        new URL(api.baseUrl),
+        "/v1/accounts/id",
+        "token",
+        "workspace",
+        body,
+        'W/"one"',
+        { headers: { authorization: "wrong", "x-workspace-id": "wrong" } },
+      ),
+      { ok: true },
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "PATCH");
+    assert.equal(requests[0].path, "/v1/accounts/id");
+    assert.deepEqual(JSON.parse(requests[0].body), body);
+    assert.equal(requests[0].headers.authorization, "Bearer token");
+    assert.equal(requests[0].headers["x-workspace-id"], "workspace");
+    assert.equal(requests[0].headers["if-match"], 'W/"one"');
+    assert.equal(requests[0].headers["idempotency-key"], undefined);
+  } finally {
+    await api.close();
+  }
+});
 
 test("resolve-workspace-id:the---workspace-flag-wins-over-config", () => {
   assert.equal(resolveWorkspaceId("flag-id", "config-id"), "flag-id");

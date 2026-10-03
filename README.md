@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing and creation are available; update and close are not yet implemented. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, and metadata updates are available; close is not yet implemented. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -33,6 +33,7 @@ Usage:
   savia workspace show [<id>] [--output table|json|csv] [--quiet]
   savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]
   savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
+  savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -50,6 +51,7 @@ Commands:
   workspace show Show the active (or given) workspace.
   account list   List accounts in the selected workspace.
   account create Create an account after preview and consent.
+  account update Update account metadata after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -185,7 +187,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, and `account list/create` succeed. Other invocations print the generic usage error to
+list/use/show`, and `account list/create/update` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -196,7 +198,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create`) shares the same small flag/rendering layer:
+and `savia account list/create/update`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -237,7 +239,7 @@ when a `403` body names one, and maps to an exit code from this table
 | `5` | Device authorization expired/timed out (`auth login` only) |
 | `6` | Forbidden (`403`, e.g. missing CLI scope) |
 | `7` | Not found (`404`) |
-| `8` | Conflict or validation (`409`/`422`) |
+| `8` | Conflict, stale precondition, or validation (`409`/`412`/`422`) |
 | `9` | Rate limited (`429`) |
 | `10` | Server error (`5xx`) |
 | `130` | Cancelled (`auth login`, or refusal/EOF/Ctrl+C during write confirmation) |
@@ -350,8 +352,51 @@ savia account create --input account.json --yes --idempotency-key 0c9e4f2a-1111-
   not an envelope; `--quiet` prints only the created account's ID. Output flags
   never suppress preview or API authorization errors.
 
-Account update and close are not available yet. No other financial commands
-are implemented by this slice.
+#### Update account metadata
+
+`savia account update <id> --input metadata.json` sends one authenticated
+`PATCH /v1/accounts/{id}` in the selected workspace. The account id must be a
+UUID; the token needs `accounts:write`. No lookup GET is performed.
+
+```json
+{
+  "name": "Everyday",
+  "institution": null,
+  "includeInNetWorth": false,
+  "status": "archived"
+}
+```
+
+```sh
+savia account update 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --input metadata.json
+savia account update 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --input metadata.json --if-match 'W/"version-1"' --yes --output json
+```
+
+- Input uses the same regular UTF-8 JSON-object file limit of **64 KiB**.
+  At least one field is required. Allowed fields: non-null `name` (1–120
+  characters); `institution`, `maskedNumber`, and `description` (strings up
+  to 120/32/500 characters, or null to clear them); boolean `includeInNetWorth`;
+  and `status` (`active` or `archived`). Omitted fields are not sent or defaulted.
+  Immutable fields, unknown properties, and `status: "closed"` are rejected.
+- Preview always goes to stderr, including with `--yes` and `--quiet`, with
+  terminal controls escaped and no token. Interactive confirmation and
+  zero-write refusal/EOF/Ctrl+C behavior match create. NonTTY requires `--yes`;
+  this flag grants no token privileges.
+- Metadata PATCH intentionally sends **no Idempotency-Key**, accepts no
+  `--idempotency-key`, and never retries automatically. An uncertain timeout
+  or connection failure may follow a successful update; reconcile state before
+  deliberately issuing another update. There is no replay guarantee.
+- Optional `--if-match` is forwarded without an ETag grammar check or quote
+  removal. Supply the API's ETag to detect a stale update (`412`, exit `8`).
+  Blank, invalid HTTP-header bytes, and values outside the transport's
+  single-byte range are rejected before any request. If-Match is a precondition,
+  not idempotency. This command does not print the response ETag.
+- The documented successful response is `200` with an Account. Table/CSV use
+  the existing account columns; JSON prints that raw Account, and `--quiet`
+  prints its ID. API errors retain the shared exit-code mapping.
+
+Account close is not available yet. No other financial commands are implemented
+by this slice.
 
 ## Environment variables
 

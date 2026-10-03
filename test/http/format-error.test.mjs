@@ -36,6 +36,7 @@ test("exit-code-for-error:maps-every-new-status-family", () => {
   assert.equal(exitCodeForError(problem(403, "forbidden")), 6);
   assert.equal(exitCodeForError(problem(404, "not_found")), 7);
   assert.equal(exitCodeForError(problem(409, "conflict")), 8);
+  assert.equal(exitCodeForError(problem(412, "precondition_failed")), 8);
   assert.equal(exitCodeForError(problem(422, "validation")), 8);
   assert.equal(exitCodeForError(problem(429, "rate_limited")), 9);
   assert.equal(exitCodeForError(problem(500, "server_error")), 10);

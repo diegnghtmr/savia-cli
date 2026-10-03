@@ -87,7 +87,7 @@ function requestSignal(timeoutMs: number, callerSignal: AbortSignal | undefined)
 async function sendRequest(
   baseUrl: URL,
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH",
   options: RequestOptions & { body?: unknown },
 ): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -159,6 +159,17 @@ export async function getJson<T>(baseUrl: URL, path: string, options: RequestOpt
  */
 export async function postJson<T>(baseUrl: URL, path: string, body: unknown, options: RequestOptions = {}): Promise<T> {
   const response = await sendRequest(baseUrl, path, "POST", { ...options, body });
+  return parseJsonResponse<T>(response);
+}
+
+/** One JSON metadata PATCH; use the same timeout/problem mapping, never retry. */
+export async function patchJson<T>(
+  baseUrl: URL,
+  path: string,
+  body: unknown,
+  options: RequestOptions = {},
+): Promise<T> {
+  const response = await sendRequest(baseUrl, path, "PATCH", { ...options, body });
   return parseJsonResponse<T>(response);
 }
 

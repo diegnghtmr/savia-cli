@@ -10,6 +10,51 @@ const preview = {
   idempotencyKey: "key",
   payload: { name: "Safe\u001b[2J\n\u202ename" },
 };
+test("consent: keyless PATCH preview is honest and POST bytes remain unchanged", async () => {
+  const streams = io(false);
+  await confirmSensitiveWrite(
+    { method: "PATCH", path: "/v1/accounts/id", workspaceId: "workspace", payload: { name: "Updated" } },
+    true,
+    streams,
+  );
+  assert.equal(
+    streams.text(),
+    'PATCH /v1/accounts/id\nWorkspace: workspace\nPayload: {\\u000a  "name": "Updated"\\u000a}\n',
+  );
+  const create = io(false);
+  await confirmSensitiveWrite(
+    {
+      method: "POST",
+      path: "/v1/accounts",
+      workspaceId: "workspace",
+      idempotencyKey: "key",
+      payload: { name: "Updated" },
+    },
+    true,
+    create,
+  );
+  assert.equal(
+    create.text(),
+    'POST /v1/accounts\nWorkspace: workspace\nIdempotency-Key: key\nPayload: {\\u000a  "name": "Updated"\\u000a}\n',
+  );
+});
+
+for (const answer of ["yes\n", "no\n", "", "yes"]) {
+  test(`consent: keyless PATCH confirmation ${JSON.stringify(answer)}`, async () => {
+    const streams = io();
+    const promise = confirmSensitiveWrite(
+      { method: "PATCH", path: "/v1/accounts/id", workspaceId: "workspace", payload: { includeInNetWorth: false } },
+      false,
+      streams,
+    );
+    setImmediate(() => streams.input.end(answer));
+    if (answer === "yes\n") await promise;
+    else await assert.rejects(promise, WriteCancelledError);
+    assert.doesNotMatch(streams.text(), /Idempotency-Key|undefined/);
+    assert.match(streams.text(), /Type yes or no/);
+  });
+}
+
 function io(isTTY = true) {
   const input = new PassThrough();
   let text = "";

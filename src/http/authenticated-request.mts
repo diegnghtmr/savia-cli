@@ -1,4 +1,4 @@
-import { getJsonWithAuth, postJson, type RequestOptions } from "./client.mjs";
+import { getJsonWithAuth, patchJson, postJson, type RequestOptions } from "./client.mjs";
 import { ApiProblemError, NotAuthenticatedError } from "./errors.mjs";
 
 /**
@@ -45,6 +45,32 @@ export async function postJsonWorkspaceScoped<T>(
         authorization: `Bearer ${token}`,
         "x-workspace-id": workspaceId,
         "idempotency-key": idempotencyKey,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
+}
+
+/** Metadata PATCH has no replay key; If-Match is an optional raw precondition. */
+export async function patchJsonWorkspaceScoped<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  workspaceId: string,
+  body: unknown,
+  ifMatch?: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  try {
+    return await patchJson<T>(baseUrl, path, body, {
+      ...options,
+      headers: {
+        ...options.headers,
+        authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        ...(ifMatch === undefined ? {} : { "if-match": ifMatch }),
       },
     });
   } catch (error) {

@@ -29,7 +29,7 @@ export interface WritePreview {
   path: string;
   workspaceId: string;
   payload: unknown;
-  idempotencyKey: string;
+  idempotencyKey?: string;
 }
 
 /** No headers or credentials accepted here; preview must flush before any POST. */
@@ -45,7 +45,7 @@ export async function confirmSensitiveWrite(
   const lines = [
     `${preview.method} ${preview.path}`,
     `Workspace: ${preview.workspaceId}`,
-    `Idempotency-Key: ${preview.idempotencyKey}`,
+    ...(preview.idempotencyKey === undefined ? [] : [`Idempotency-Key: ${preview.idempotencyKey}`]),
     `Payload: ${JSON.stringify(preview.payload, null, 2)}`,
   ];
   const text = `${lines.map(safePreview).join("\n")}\n`;

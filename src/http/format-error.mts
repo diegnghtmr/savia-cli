@@ -82,7 +82,7 @@ export function exitCodeForError(error: unknown): number {
   if (error instanceof ApiProblemError) {
     if (error.status === 403) return 6;
     if (error.status === 404) return 7;
-    if (error.status === 409 || error.status === 422) return 8;
+    if (error.status === 409 || error.status === 412 || error.status === 422) return 8;
     if (error.status === 429) return 9;
     if (error.status >= 500) return 10;
   }
