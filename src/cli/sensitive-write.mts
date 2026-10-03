@@ -28,7 +28,7 @@ export interface WritePreview {
   method: string;
   path: string;
   workspaceId: string;
-  payload: unknown;
+  payload?: unknown;
   idempotencyKey?: string;
 }
 
@@ -46,7 +46,7 @@ export async function confirmSensitiveWrite(
     `${preview.method} ${preview.path}`,
     `Workspace: ${preview.workspaceId}`,
     ...(preview.idempotencyKey === undefined ? [] : [`Idempotency-Key: ${preview.idempotencyKey}`]),
-    `Payload: ${JSON.stringify(preview.payload, null, 2)}`,
+    preview.payload === undefined ? "Body: none" : `Payload: ${JSON.stringify(preview.payload, null, 2)}`,
   ];
   const text = `${lines.map(safePreview).join("\n")}\n`;
   await new Promise<void>((resolve, reject) => io.output.write(text, (error) => (error ? reject(error) : resolve())));

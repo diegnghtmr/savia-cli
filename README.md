@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, and metadata updates are available; close is not yet implemented. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -34,6 +34,7 @@ Usage:
   savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]
   savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
+  savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -52,6 +53,7 @@ Commands:
   account list   List accounts in the selected workspace.
   account create Create an account after preview and consent.
   account update Update account metadata after preview and consent.
+  account close  Close an account after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -187,7 +189,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, and `account list/create/update` succeed. Other invocations print the generic usage error to
+list/use/show`, and `account list/create/update/close` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -198,7 +200,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -395,8 +397,41 @@ savia account update 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --input metadata.json 
   the existing account columns; JSON prints that raw Account, and `--quiet`
   prints its ID. API errors retain the shared exit-code mapping.
 
-Account close is not available yet. No other financial commands are implemented
-by this slice.
+#### Close an account
+
+`savia account close <id>` sends one authenticated, workspace-scoped
+`POST /v1/accounts/{id}/close`. It requires a UUID account id and a token with
+`accounts:write`. There is **no request body**, JSON content type, `--input`,
+or lookup GET. The documented response is `200` with an Account, not `204`.
+
+```sh
+# Interactive preview and explicit yes/no confirmation.
+savia account close 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+# Automation still previews on stderr; --yes grants no token privileges.
+savia account close 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --yes --output json
+# Deliberate retry with the original key and optional original precondition.
+savia account close 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --yes --idempotency-key 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --if-match 'W/"version-1"'
+```
+
+- Preview always prints method/path, workspace, UUID key, and `Body: none`
+  to stderr, including with `--yes`/`--quiet`. It escapes terminal controls
+  and never prints bearer tokens or secret headers. TTY confirmation requires
+  explicit `yes`; refusal, EOF, or Ctrl+C sends no writes. NonTTY requires `--yes`.
+- `--idempotency-key <uuid>` supplies a deliberate retry key; otherwise a UUID
+  is generated once per invocation and displayed before the write. No automatic
+  retry occurs, even after timeout, connection failure, or Retry-After. The
+  operation may already have succeeded: reconcile account state before retrying.
+  Reuse the original key, account, workspace/API, and optional precondition for
+  the same bodyless operation. A new key does not guarantee replay; replay
+  availability/retention remains server-controlled.
+- Optional `--if-match` uses update's raw-header transport validation, preserving
+  ETag quotes without imposing ETag grammar. A stale precondition (`412`) exits
+  `8`; the response ETag is not printed. If-Match is not an idempotency key.
+- Table/CSV use the existing Account columns, JSON prints the raw Account, and
+  `--quiet` prints its ID. The response must match the Account schema; the CLI
+  adds no extra `status === closed` restriction or success-status policy.
+
+No other financial commands are implemented by this slice.
 
 ## Environment variables
 
