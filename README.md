@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API; it does not provide finance, identity, SDK, or remote-data behavior.
+Local executable and thin client of the Savia API. Account listing is available; account writes are not yet implemented. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -31,6 +31,7 @@ Usage:
   savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]
   savia workspace use <id|name> [--output table|json|csv] [--quiet]
   savia workspace show [<id>] [--output table|json|csv] [--quiet]
+  savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -46,6 +47,7 @@ Commands:
   workspace list List workspaces the token can see.
   workspace use  Set the active workspace by id or exact name.
   workspace show Show the active (or given) workspace.
+  account list   List accounts in the selected workspace.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -181,25 +183,24 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show` succeed. Other invocations print the generic usage error to
+list/use/show`, and `account list` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
 expired before approval, and `130` when cancelled with Ctrl+C. Successful
-commands exit `0` with no stderr. See Output and exit codes below for the
+commands exit `0`; a paginated list prints a next cursor to stderr when applicable. See Output and exit codes below for the
 full table (`6`-`10`), which every networked command shares.
 
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-here; every T6-T12 command after it) shares the same small flag/rendering
-layer:
+and `savia account list`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
-  header row and no ANSI colors. JSON is the API's own payload items,
-  pretty-printed with their received key order -- never reformatted or
-  reshaped. CSV is RFC 4180 field quoting with a header row. Money and dates
+  header row and no ANSI colors. JSON preserves API field values and key
+  order: workspace lists print the items; account lists print the response
+  object with `items` and `pageInfo` (see Accounts below). CSV is RFC 4180 field quoting with a header row. Money and dates
   in table/CSV output are formatted with `Intl`, using the locale from
   `LC_ALL`/`LC_MESSAGES`/`LANG` (first one set, POSIX `C`/`POSIX` treated as
   unset), falling back to `en-US` -- JSON output is never touched by this,
@@ -259,6 +260,38 @@ selected in the first place.
 - `savia workspace show [<id>]` — shows the given workspace, or the active
   one (config `workspace_id`) when none is given; a clear error (exit `1`)
   when neither is available, checked before any network call.
+
+### Accounts
+
+`savia account list` calls `GET /v1/accounts` with a bearer token and the
+selected workspace's `X-Workspace-Id`. CLI tokens need `accounts:read`;
+API authorization errors use the shared exit codes above. Select a UUID
+with `--workspace <uuid>` or use config `workspace_id`. An override is
+never persisted. This read needs no mutation confirmation.
+
+```sh
+savia account list
+savia account list --workspace 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --status active --limit 100
+savia account list --all --output json
+savia account list --cursor '<opaque cursor>' --quiet
+```
+
+- `--limit` accepts integers from `1` to `200`, default `50`.
+- `--status` filters by `active`, `archived`, or `closed`; omitted means no
+  status filter. Cursors are opaque and sent unchanged.
+- Table/CSV columns are `ID`, `NAME`, `TYPE`, `CURRENCY`, `STATUS`, and
+  `NET WORTH` (the boolean `includeInNetWorth`). The Account schema has no
+  balance field. `--quiet` prints only account IDs, one per line.
+- `--output json` prints the raw single-page response, including
+  `pageInfo`. With `--all`, it combines items in page order and retains the
+  final response's metadata. No account fields or timestamps are reformatted.
+- Without `--all`, more pages mean `next cursor: <cursor>` on stderr.
+  Terminal pages may omit `nextCursor` or set it to null. A page reporting
+  `hasNextPage: true` without a usable cursor fails clearly; `--all` also
+  fails if the API has not terminated after 1000 pages.
+
+Account create, update, and close are not available yet. No other financial
+commands are implemented by this slice.
 
 ## Environment variables
 
