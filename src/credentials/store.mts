@@ -11,6 +11,18 @@ export interface CredentialStore {
   get(account: string): Promise<StoredCredential | undefined>;
   set(account: string, credential: StoredCredential): Promise<void>;
   delete(account: string): Promise<void>;
+  /**
+   * Validates that this store is actually usable, without persisting
+   * anything. `savia auth login` (T4) calls this before device
+   * authorization starts, so an unusable store (e.g. an unwritable
+   * credentials directory, or an existing credentials file that fails
+   * validation) fails before the user approves anything, rather than only
+   * once the flow tries to store the resulting token. Optional: the
+   * keychain backends have no separate "directory" concept to pre-flight,
+   * and their get/set calls already surface a genuine tool failure on their
+   * own, so they simply omit this method.
+   */
+  validate?(): Promise<void>;
 }
 
 /**

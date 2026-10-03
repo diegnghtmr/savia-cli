@@ -5,7 +5,13 @@ import type { StoredCredential } from "../credentials/token.mjs";
 import { getConfigValue } from "../config/store.mjs";
 import { resolveEffectiveBaseUrl } from "../http/base-url.mjs";
 import { postJson } from "../http/client.mjs";
-import { ApiProblemError, RateLimitedError } from "../http/errors.mjs";
+import {
+  ApiProblemError,
+  NetworkError,
+  RateLimitedError,
+  TimeoutError,
+  UnexpectedResponseError,
+} from "../http/errors.mjs";
 import { exitCodeForError, formatCliError } from "../http/format-error.mjs";
 import { DEFAULT_LOGIN_SCOPES, InvalidScopeError, assertCliScope } from "../scopes.mjs";
 
@@ -18,9 +24,22 @@ const CLIENT_ID = "savia-cli";
 // RFC 8628 (the standard this "OAuth-style device authorization" flow follows) increments the
 // poll interval by 5 seconds on a `slow_down` response.
 const SLOW_DOWN_INCREMENT_MS = 5_000;
-// A floor under both the server-given interval and SAVIA_AUTH_POLL_INTERVAL_MS, so neither a
-// buggy server response nor a careless test override can spin this loop hot against the API.
+// The floor applied to SAVIA_AUTH_POLL_INTERVAL_MS only -- a test/advanced-only override
+// (documented in README.md) that intentionally goes far below the real floor below so this
+// slice's own tests stay fast. 1ms, matching the literal value: it exists only so an override of
+// exactly 0 can never spin this loop truly hot, never as a stand-in for the real server-facing
+// floor (that job belongs to SERVER_POLL_INTERVAL_FLOOR_MS).
 const MIN_POLL_INTERVAL_MS = 1;
+// The real floor under a server-given `interval` (seconds -> ms): RFC 8628 suggests 5s as a
+// sensible default, so 1000ms is a conservative floor under it, not the default itself -- large
+// enough that even a buggy or hostile server response (e.g. `interval: 0`, rejected outright by
+// isDeviceAuthorization below) can never make this CLI hammer the API in a hot loop.
+const SERVER_POLL_INTERVAL_FLOOR_MS = 1_000;
+// Bounded exponential backoff cap applied when a poll hits a transient failure (NetworkError,
+// TimeoutError, or a 5xx) rather than a device-poll outcome: the wait interval doubles each time,
+// up to this cap, so a prolonged API outage during the device code's own lifetime degrades
+// gracefully instead of retrying as fast as possible.
+const MAX_POLL_BACKOFF_INTERVAL_MS = 30_000;
 
 /**
  * The increment applied on a `slow_down` response: RFC 8628's fixed 5
@@ -45,6 +64,14 @@ interface DeviceAuthorization {
   interval: number;
 }
 
+// Rejects zero, negative, NaN, and Infinity -- a device authorization's expiresIn/interval must be
+// a genuine positive duration; a non-positive or non-finite value here is what let interval: 0
+// (or a garbage response) through to resolveInitialPollIntervalMs as a hot-loop floor before this
+// fix, instead of being refused as an unexpected response up front.
+function isPositiveFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
 function isDeviceAuthorization(value: unknown): value is DeviceAuthorization {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -52,8 +79,8 @@ function isDeviceAuthorization(value: unknown): value is DeviceAuthorization {
     typeof record.deviceCode === "string" &&
     typeof record.userCode === "string" &&
     typeof record.verificationUri === "string" &&
-    typeof record.expiresIn === "number" &&
-    typeof record.interval === "number"
+    isPositiveFiniteNumber(record.expiresIn) &&
+    isPositiveFiniteNumber(record.interval)
   );
 }
 
@@ -91,10 +118,24 @@ class InvalidPollIntervalOverrideError extends Error {
  */
 function resolveInitialPollIntervalMs(serverIntervalSeconds: number, env: NodeJS.ProcessEnv): number {
   const override = env.SAVIA_AUTH_POLL_INTERVAL_MS;
-  if (override === undefined) return Math.max(serverIntervalSeconds * 1000, MIN_POLL_INTERVAL_MS);
+  if (override === undefined) return Math.max(serverIntervalSeconds * 1000, SERVER_POLL_INTERVAL_FLOOR_MS);
   const parsed = Number(override);
   if (!Number.isInteger(parsed) || parsed < 0) throw new InvalidPollIntervalOverrideError(override);
   return Math.max(parsed, MIN_POLL_INTERVAL_MS);
+}
+
+/** Doubles the current poll interval on a transient failure, capped at MAX_POLL_BACKOFF_INTERVAL_MS. */
+function nextBackoffIntervalMs(intervalMs: number): number {
+  return Math.min(intervalMs * 2, MAX_POLL_BACKOFF_INTERVAL_MS);
+}
+
+/** A transient failure worth retrying while polling: a transport failure, or a 5xx from the API. */
+function isTransientPollFailure(error: unknown): boolean {
+  return (
+    error instanceof NetworkError ||
+    error instanceof TimeoutError ||
+    (error instanceof ApiProblemError && error.status >= 500)
+  );
 }
 
 function parseArgs(args: string[]): { scopes: string[] } | { error: string } {
@@ -190,14 +231,16 @@ async function pollForToken(
     if (Date.now() >= deadline) return { kind: "expired" };
 
     try {
-      const response = await postJson<unknown>(baseUrl, "/v1/cli/device/token", {
-        clientId: CLIENT_ID,
-        deviceCode: authorization.deviceCode,
-      });
-      if (!isDeviceTokenResponse(response))
-        throw new Error("the Savia API returned an unexpected device token response");
+      const response = await postJson<unknown>(
+        baseUrl,
+        "/v1/cli/device/token",
+        { clientId: CLIENT_ID, deviceCode: authorization.deviceCode },
+        { signal: cancellation.signal },
+      );
+      if (!isDeviceTokenResponse(response)) throw new UnexpectedResponseError(200);
       return { kind: "success", response };
     } catch (error) {
+      if (cancellation.cancelled()) return { kind: "cancelled" };
       if (error instanceof RateLimitedError) {
         intervalMs = Math.max(intervalMs, error.retryAfterMs);
         await sleep(intervalMs, cancellation.signal);
@@ -212,18 +255,37 @@ async function pollForToken(
         await sleep(intervalMs, cancellation.signal);
         continue;
       }
+      // A transient failure (transport error or 5xx) never ends the login by itself: back off and
+      // keep polling within the device code's own lifetime (the deadline check at the top of this
+      // loop), per RFC 8628 client resilience. Any other 4xx (not pending/slow_down/429) still
+      // falls through and fails fast below.
+      if (isTransientPollFailure(error)) {
+        intervalMs = nextBackoffIntervalMs(intervalMs);
+        await sleep(intervalMs, cancellation.signal);
+        continue;
+      }
       throw error;
     }
   }
 }
 
+// Strips ASCII control characters (0x00-0x1F, 0x7F) from a server-provided string before it is
+// ever written to the terminal, so a malicious or misbehaving API response cannot smuggle ANSI
+// escape sequences, carriage returns that overwrite prior output, or other terminal-control bytes
+// through the verification URL or user code.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional strip of control characters
+const CONTROL_CHARACTERS_PATTERN = /[\x00-\x1f\x7f]/g;
+
+function sanitizeForTerminal(value: string): string {
+  return value.replace(CONTROL_CHARACTERS_PATTERN, "");
+}
+
 function instructionsFor(authorization: DeviceAuthorization): string {
-  const lines = [
-    `To finish logging in, open: ${authorization.verificationUri}`,
-    `And enter this code: ${authorization.userCode}`,
-  ];
+  const verificationUri = sanitizeForTerminal(authorization.verificationUri);
+  const userCode = sanitizeForTerminal(authorization.userCode);
+  const lines = [`To finish logging in, open: ${verificationUri}`, `And enter this code: ${userCode}`];
   if (authorization.verificationUriComplete !== undefined) {
-    lines.push(`Or open directly: ${authorization.verificationUriComplete}`);
+    lines.push(`Or open directly: ${sanitizeForTerminal(authorization.verificationUriComplete)}`);
   }
   lines.push("Waiting for approval... (press Ctrl+C to cancel)");
   return `${lines.join("\n")}\n`;
@@ -247,10 +309,20 @@ export async function runAuthLogin(args: string[]): Promise<CommandResult> {
     const scopes = parsed.scopes.length > 0 ? parsed.scopes : [...DEFAULT_LOGIN_SCOPES];
 
     const baseUrl = await resolveEffectiveBaseUrl(process.env, () => getConfigValue("api_url"));
-    const authorization = await postJson<unknown>(baseUrl, "/v1/cli/device/authorize", { clientId: CLIENT_ID, scopes });
-    if (!isDeviceAuthorization(authorization)) {
-      throw new Error("the Savia API returned an unexpected device authorization response");
-    }
+
+    // Resolved and validated before device authorization ever starts (not just before storing the
+    // resulting token): an unusable store (bad SAVIA_CREDENTIAL_STORE, no keychain, an unwritable
+    // credentials directory, ...) must fail before the user is asked to approve anything.
+    const { store, fallbackWarning } = await resolveCredentialStore();
+    await store.validate?.();
+
+    const authorization = await postJson<unknown>(
+      baseUrl,
+      "/v1/cli/device/authorize",
+      { clientId: CLIENT_ID, scopes },
+      { signal: cancellation.signal },
+    );
+    if (!isDeviceAuthorization(authorization)) throw new UnexpectedResponseError(200);
     process.stderr.write(instructionsFor(authorization));
 
     const outcome = await pollForToken(baseUrl, authorization, process.env, cancellation);
@@ -266,13 +338,17 @@ export async function runAuthLogin(args: string[]): Promise<CommandResult> {
       };
     }
 
+    // Re-checked immediately before persisting anything: cancellation may have arrived while the
+    // final, successful poll request was already in flight (and therefore not itself aborted by
+    // it) -- the token it returned must still never be stored once the user has cancelled.
+    if (cancellation.cancelled()) return { stdout: "", stderr: "\nCancelled. Nothing was stored.\n", exitCode: 130 };
+
     const { response } = outcome;
     const credential: StoredCredential = {
       token: response.accessToken,
       expiresAt: new Date(Date.now() + response.expiresIn * 1000).toISOString(),
       scopes: response.scope.length > 0 ? response.scope.split(" ") : [],
     };
-    const { store, fallbackWarning } = await resolveCredentialStore();
     await store.set(accountKeyFor(baseUrl), credential);
 
     const lines = [
@@ -285,6 +361,11 @@ export async function runAuthLogin(args: string[]): Promise<CommandResult> {
     const stderr = fallbackWarning ? `Warning: ${fallbackWarning}; the token is stored unencrypted.\n` : "";
     return { stdout: `${lines.join("\n")}\n`, stderr, exitCode: 0 };
   } catch (error) {
+    // A cancelled in-flight authorize request surfaces here as whatever transport error the abort
+    // produced (never a dedicated "cancelled" outcome, since it never reaches pollForToken) --
+    // cancellation always wins over that raw error so Ctrl+C is reported consistently regardless
+    // of which request it interrupted.
+    if (cancellation.cancelled()) return { stdout: "", stderr: "\nCancelled. Nothing was stored.\n", exitCode: 130 };
     return { stdout: "", stderr: formatError(error), exitCode: exitCodeForError(error) };
   } finally {
     cancellation.stopWatching();

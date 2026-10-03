@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,19 +19,36 @@ const cli = new URL("../../dist/cli.mjs", import.meta.url);
  * the literal "undefined" instead of dropping the key, so every key
  * explicitly set to `undefined` is deleted here instead of being spread
  * straight into the child.
+ *
+ * Returns the merged env alongside `hermeticDir` -- the auto-created temp
+ * dir, or undefined when the caller supplied its own SAVIA_CONFIG_DIR -- so
+ * every caller below can remove it once the child process is done with it
+ * instead of leaking one fresh directory per hermetic invocation (item 7).
  */
 function mergedEnv(env) {
   const merged = { ...process.env, ...env };
+  let hermeticDir;
   if (merged.SAVIA_CONFIG_DIR === undefined) {
-    merged.SAVIA_CONFIG_DIR = mkdtempSync(join(tmpdir(), "savia-cli-hermetic-"));
+    hermeticDir = mkdtempSync(join(tmpdir(), "savia-cli-hermetic-"));
+    merged.SAVIA_CONFIG_DIR = hermeticDir;
   }
   for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
-  return merged;
+  return { env: merged, hermeticDir };
+}
+
+function cleanupHermeticDir(hermeticDir) {
+  if (hermeticDir === undefined) return;
+  rmSync(hermeticDir, { recursive: true, force: true });
 }
 
 /** Runs the CLI synchronously against dist/cli.mjs, hermetically (see mergedEnv). */
 export function runCli(args, env = {}) {
-  return spawnSync(process.execPath, [cli.pathname, ...args], { encoding: "utf8", env: mergedEnv(env) });
+  const { env: childEnv, hermeticDir } = mergedEnv(env);
+  try {
+    return spawnSync(process.execPath, [cli.pathname, ...args], { encoding: "utf8", env: childEnv });
+  } finally {
+    cleanupHermeticDir(hermeticDir);
+  }
 }
 
 /**
@@ -41,8 +58,9 @@ export function runCli(args, env = {}) {
  * the fake server could never accept the child's connection.
  */
 export function runCliAsync(args, env = {}) {
+  const { env: childEnv, hermeticDir } = mergedEnv(env);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli.pathname, ...args], { env: mergedEnv(env) });
+    const child = spawn(process.execPath, [cli.pathname, ...args], { env: childEnv });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
@@ -51,12 +69,21 @@ export function runCliAsync(args, env = {}) {
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
-    child.once("error", reject);
-    child.once("close", (status) => resolve({ status, stdout, stderr }));
+    child.once("error", (error) => {
+      cleanupHermeticDir(hermeticDir);
+      reject(error);
+    });
+    child.once("close", (status) => {
+      cleanupHermeticDir(hermeticDir);
+      resolve({ status, stdout, stderr });
+    });
   });
 }
 
 /** Spawns the CLI with a live handle instead of waiting for it to close -- used to send it signals (e.g. SIGINT). */
 export function spawnCli(args, env = {}) {
-  return spawn(process.execPath, [cli.pathname, ...args], { env: mergedEnv(env) });
+  const { env: childEnv, hermeticDir } = mergedEnv(env);
+  const child = spawn(process.execPath, [cli.pathname, ...args], { env: childEnv });
+  child.once("close", () => cleanupHermeticDir(hermeticDir));
+  return child;
 }

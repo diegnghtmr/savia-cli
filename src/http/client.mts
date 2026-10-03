@@ -29,6 +29,15 @@ export interface RequestOptions {
    * needing to know about it.
    */
   headers?: Record<string, string>;
+  /**
+   * A caller-supplied cancellation signal, combined (via AbortSignal.any)
+   * with this request's own timeout signal so either one aborts the
+   * underlying fetch. Used by `savia auth login` (T4) so Ctrl+C during an
+   * in-flight authorize or token POST aborts that request immediately
+   * instead of the process silently waiting out the full request timeout
+   * before it notices the cancellation.
+   */
+  signal?: AbortSignal;
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -59,6 +68,17 @@ function parseRetryAfterMs(response: Response): number {
 }
 
 /**
+ * Combines the per-request timeout signal with an optional caller-supplied
+ * cancellation signal, so whichever fires first aborts the fetch. Kept
+ * separate so a plain timeout (no caller signal) never pays for
+ * AbortSignal.any's extra listener bookkeeping.
+ */
+function requestSignal(timeoutMs: number, callerSignal: AbortSignal | undefined): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return callerSignal === undefined ? timeoutSignal : AbortSignal.any([callerSignal, timeoutSignal]);
+}
+
+/**
  * Sends the request and returns the raw Response, mapping only
  * transport-level failures (never a response body). Shared by getJson and
  * postJson so both a device-authorization POST (T4) and every existing GET
@@ -84,7 +104,7 @@ async function sendRequest(
   }
 
   try {
-    return await fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs) });
+    return await fetch(url, { method, headers, body, signal: requestSignal(timeoutMs, options.signal) });
   } catch (error) {
     if (isTimeoutError(error)) throw new TimeoutError(timeoutMs);
     throw new NetworkError(describeTransportFailure(error));
