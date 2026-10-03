@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { deviceAuthHandler, startFakeApi } from "../support/fake-api.mjs";
 import { runCliAsync, spawnCli } from "../support/run-cli.mjs";
@@ -373,20 +374,47 @@ test("auth-login:slow-down-then-success", () =>
     }
   }));
 
-test("auth-login:survives-transient-5xx-failures-while-polling-and-eventually-succeeds", () =>
+test("auth-login:transient-5xx-retries-grow-the-backoff-and-eventually-succeed", (t) =>
   withTempDir(async (dir) => {
-    const fakeApi = await startFakeApi(
-      transientThenSuccessTokenHandler(2, {
-        accessToken: TOKEN,
-        tokenType: "Bearer",
-        expiresIn: 2_592_000,
-        scope: "accounts:read",
-      }),
-    );
+    const polls = [];
+    const handler = transientThenSuccessTokenHandler(2, {
+      accessToken: TOKEN,
+      tokenType: "Bearer",
+      expiresIn: 2_592_000,
+      scope: "accounts:read",
+    });
+    const fakeApi = await startFakeApi((req, res) => {
+      if (req.method === "POST" && req.url === "/v1/cli/device/token") {
+        const poll = { arrivedAt: performance.now(), respondedAt: undefined };
+        polls.push(poll);
+        res.once("finish", () => {
+          poll.respondedAt = performance.now();
+        });
+      }
+      handler(req, res);
+    });
     try {
-      const result = await run(dir, [], { SAVIA_API_URL: fakeApi.baseUrl });
+      const result = await run(dir, [], { SAVIA_API_URL: fakeApi.baseUrl, SAVIA_AUTH_POLL_INTERVAL_MS: "100" });
       assert.equal(result.status, 0);
       assert.match(result.stdout, /^status: logged in\n/);
+      assert.equal(polls.length, 3, "two failed polls must precede the successful poll");
+      assert.ok(
+        polls.every((poll) => Number.isFinite(poll.respondedAt)),
+        "every poll response must finish",
+      );
+      // Measure from each completed failure response, not process startup or
+      // request arrival: server response time must not masquerade as backoff.
+      // A 100ms base yields 200ms then 400ms waits. Allow 40ms early jitter
+      // and require only 100ms growth, not an exact ratio or scheduling time.
+      const firstWaitMs = polls[1].arrivedAt - polls[0].respondedAt;
+      const secondWaitMs = polls[2].arrivedAt - polls[1].respondedAt;
+      t.diagnostic(`transient retry waits: ${firstWaitMs.toFixed(1)}ms -> ${secondWaitMs.toFixed(1)}ms`);
+      assert.ok(firstWaitMs >= 160, `expected the first transient backoff, got ${firstWaitMs}ms`);
+      assert.ok(secondWaitMs >= 360, `expected the second transient backoff, got ${secondWaitMs}ms`);
+      assert.ok(
+        secondWaitMs - firstWaitMs >= 100,
+        `expected meaningful backoff growth (${firstWaitMs}ms -> ${secondWaitMs}ms)`,
+      );
     } finally {
       await fakeApi.close();
     }
@@ -554,7 +582,7 @@ test("auth-login:sigint-cancels-cleanly-and-stores-nothing", () =>
               try {
                 assert.equal(status, 130);
                 assert.match(stderr, /[Cc]ancelled/);
-                assert.equal(statSyncOrUndefined(join(dir, "credentials.json")), undefined);
+                assertCredentialsAbsent(dir);
                 resolve();
               } catch (error) {
                 reject(error);
@@ -566,87 +594,20 @@ test("auth-login:sigint-cancels-cleanly-and-stores-nothing", () =>
   ));
 
 test("auth-login:sigint-during-an-in-flight-authorize-request-cancels-promptly-without-storing", () =>
-  withTempDir(
-    (dir) =>
-      new Promise((resolve, reject) => {
-        startFakeApi(slowAuthorizeHandler(2_000))
-          .then((fakeApi) => {
-            const child = spawnCli(["auth", "login"], {
-              SAVIA_CONFIG_DIR: dir,
-              SAVIA_CREDENTIAL_STORE: "file",
-              SAVIA_AUTH_POLL_INTERVAL_MS: "5",
-              SAVIA_API_URL: fakeApi.baseUrl,
-            });
-            const sentInterruptAt = Date.now();
-            setTimeout(() => child.kill("SIGINT"), 50);
-            let stderr = "";
-            child.stderr.on("data", (chunk) => {
-              stderr += chunk;
-            });
-            child.once("error", reject);
-            child.once("close", async (status) => {
-              const elapsedMs = Date.now() - sentInterruptAt;
-              await fakeApi.close();
-              try {
-                assert.equal(status, 130);
-                assert.match(stderr, /[Cc]ancelled/);
-                assert.ok(elapsedMs < 1_000, `expected a prompt cancellation, took ${elapsedMs}ms`);
-                assert.equal(statSyncOrUndefined(join(dir, "credentials.json")), undefined);
-                resolve();
-              } catch (error) {
-                reject(error);
-              }
-            });
-          })
-          .catch(reject);
-      }),
-  ));
+  withTempDir((dir) => assertInFlightCancellation(dir, slowAuthorizeHandler(2_000), "/v1/cli/device/authorize")));
 
 test("auth-login:sigint-during-an-in-flight-token-poll-cancels-promptly-and-never-stores-even-if-that-poll-then-succeeds", () =>
-  withTempDir(
-    (dir) =>
-      new Promise((resolve, reject) => {
-        startFakeApi(
-          slowTokenHandler(2_000, {
-            accessToken: TOKEN,
-            tokenType: "Bearer",
-            expiresIn: 2_592_000,
-            scope: "accounts:read",
-          }),
-        )
-          .then((fakeApi) => {
-            const child = spawnCli(["auth", "login"], {
-              SAVIA_CONFIG_DIR: dir,
-              SAVIA_CREDENTIAL_STORE: "file",
-              SAVIA_AUTH_POLL_INTERVAL_MS: "5",
-              SAVIA_API_URL: fakeApi.baseUrl,
-            });
-            let stderr = "";
-            let sentInterruptAt;
-            child.stderr.on("data", (chunk) => {
-              stderr += chunk;
-              if (sentInterruptAt === undefined && stderr.includes("ABCD2345")) {
-                sentInterruptAt = Date.now();
-                child.kill("SIGINT");
-              }
-            });
-            child.once("error", reject);
-            child.once("close", async (status) => {
-              const elapsedMs = Date.now() - sentInterruptAt;
-              await fakeApi.close();
-              try {
-                assert.equal(status, 130);
-                assert.match(stderr, /[Cc]ancelled/);
-                assert.ok(elapsedMs < 1_000, `expected a prompt cancellation, took ${elapsedMs}ms`);
-                assert.equal(statSyncOrUndefined(join(dir, "credentials.json")), undefined);
-                resolve();
-              } catch (error) {
-                reject(error);
-              }
-            });
-          })
-          .catch(reject);
+  withTempDir((dir) =>
+    assertInFlightCancellation(
+      dir,
+      slowTokenHandler(2_000, {
+        accessToken: TOKEN,
+        tokenType: "Bearer",
+        expiresIn: 2_592_000,
+        scope: "accounts:read",
       }),
+      "/v1/cli/device/token",
+    ),
   ));
 
 test("auth-login:an-unusable-credential-store-fails-before-device-authorization-starts", () =>
@@ -793,10 +754,71 @@ test("auth-login:after-login-auth-status-sees-the-new-token", () =>
     }
   }));
 
-function statSyncOrUndefined(path) {
+test("auth-login-test-helper:credential-absence-requires-enoent-not-another-read-error", () =>
+  withTempDir(async (dir) => {
+    assertCredentialsAbsent(dir);
+    // A directory at the credential path produces EISDIR, not ENOENT.
+    // The absence assertion must reject it rather than swallow that error.
+    mkdirSync(join(dir, "credentials.json"));
+    assert.throws(() => assertCredentialsAbsent(dir), { code: "ERR_ASSERTION" });
+  }));
+
+function assertCredentialsAbsent(dir) {
+  assert.throws(() => readFileSync(join(dir, "credentials.json")), { code: "ENOENT" });
+}
+
+/** Interrupt only after the server drains the target request, while its delayed response is still pending. */
+async function assertInFlightCancellation(dir, handler, requestPath) {
+  let child;
+  let requestCount = 0;
+  let sentInterruptAt;
+  let interruptSent = false;
+  let responsePending = false;
+  const fakeApi = await startFakeApi((req, res) => {
+    handler(req, res);
+    if (req.method !== "POST" || req.url !== requestPath) return;
+    requestCount++;
+    req.once("end", () => {
+      if (sentInterruptAt !== undefined) return;
+      responsePending = !res.headersSent && !res.writableEnded;
+      sentInterruptAt = performance.now();
+      interruptSent = child.kill("SIGINT");
+    });
+  });
+  let watchdog;
   try {
-    return readFileSync(path);
-  } catch {
-    return undefined;
+    child = spawnCli(["auth", "login"], {
+      SAVIA_CONFIG_DIR: dir,
+      SAVIA_CREDENTIAL_STORE: "file",
+      SAVIA_AUTH_POLL_INTERVAL_MS: "5",
+      SAVIA_API_URL: fakeApi.baseUrl,
+    });
+    // Bound failures such as never reaching the expected endpoint without
+    // using a startup timer as the successful cancellation trigger.
+    watchdog = setTimeout(() => child.kill("SIGTERM"), 5_000);
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const status = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    const elapsedMs = performance.now() - sentInterruptAt;
+    assert.equal(requestCount, 1, "the server must receive exactly one target request");
+    assert.equal(interruptSent, true, "SIGINT must be sent after target request arrival");
+    assert.equal(responsePending, true, "the delayed response must still be pending at SIGINT");
+    assert.equal(status, 130);
+    assert.equal(stdout, "");
+    assert.match(stderr, /[Cc]ancelled/);
+    assert.ok(elapsedMs < 1_000, `expected cancellation before the 2000ms response, took ${elapsedMs}ms`);
+    assertCredentialsAbsent(dir);
+  } finally {
+    clearTimeout(watchdog);
+    await fakeApi.close();
   }
 }
