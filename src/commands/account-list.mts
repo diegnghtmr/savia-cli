@@ -1,4 +1,5 @@
 import { MissingFlagValueError, UnknownFlagError } from "../cli/args.mjs";
+import { isRecord } from "../cli/input.mjs";
 import { InvalidOutputFlagError, parseProductArgs } from "../cli/product-args.mjs";
 import type { CommandResult } from "../command-result.mjs";
 import { getConfigValue } from "../config/store.mjs";
@@ -9,100 +10,19 @@ import { NotAuthenticatedError } from "../http/errors.mjs";
 import { exitCodeForError, formatCliError } from "../http/format-error.mjs";
 import { collectPages, TooManyPagesError } from "../http/pagination.mjs";
 import { resolveTimeoutMs } from "../http/timeout.mjs";
-import { type Column, renderCsv, renderTable } from "../output/render.mjs";
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ACCOUNT_STATUSES = ["active", "archived", "closed"] as const;
-const ACCOUNT_TYPES = [
-  "cash",
-  "savings",
-  "checking",
-  "digital_wallet",
-  "credit_card",
-  "loan",
-  "investment_manual",
-  "receivable",
-  "generic",
-] as const;
-const OPTIONAL_TEXT_LIMITS = {
-  institution: 120,
-  maskedNumber: 32,
-  description: 500,
-  colorToken: Infinity,
-  icon: Infinity,
-};
-const ACCOUNT_KEYS = [
-  "id",
-  "name",
-  "type",
-  "currency",
-  "status",
-  "includeInNetWorth",
-  "createdAt",
-  "updatedAt",
-  "version",
-  ...Object.keys(OPTIONAL_TEXT_LIMITS),
-];
-
-interface Account {
-  id: string;
-  name: string;
-  type: (typeof ACCOUNT_TYPES)[number];
-  currency: string;
-  status: (typeof ACCOUNT_STATUSES)[number];
-  includeInNetWorth: boolean;
-  createdAt: string;
-  updatedAt: string;
-  version: number;
-}
+import { renderCsv, renderTable } from "../output/render.mjs";
+import {
+  ACCOUNT_COLUMNS,
+  ACCOUNT_STATUSES,
+  type Account,
+  AccountResponseError,
+  isAccount,
+  UUID_PATTERN,
+} from "./account-schema.mjs";
 
 interface AccountPage {
   items: Account[];
   pageInfo: { hasNextPage: boolean; nextCursor?: string | null };
-}
-
-class AccountResponseError extends Error {}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isDateTime(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) &&
-    Number.isFinite(Date.parse(value))
-  );
-}
-
-/** Account has no balance field; its schema explicitly forbids unknown properties. */
-function isAccount(value: unknown): value is Account {
-  if (!isRecord(value) || Object.keys(value).some((key) => !ACCOUNT_KEYS.includes(key))) return false;
-  return (
-    typeof value.id === "string" &&
-    UUID_PATTERN.test(value.id) &&
-    typeof value.name === "string" &&
-    [...value.name].length >= 1 &&
-    [...value.name].length <= 120 &&
-    typeof value.type === "string" &&
-    (ACCOUNT_TYPES as readonly string[]).includes(value.type) &&
-    typeof value.currency === "string" &&
-    /^[A-Z]{3}$/.test(value.currency) &&
-    typeof value.status === "string" &&
-    (ACCOUNT_STATUSES as readonly string[]).includes(value.status) &&
-    typeof value.includeInNetWorth === "boolean" &&
-    isDateTime(value.createdAt) &&
-    isDateTime(value.updatedAt) &&
-    typeof value.version === "number" &&
-    Number.isInteger(value.version) &&
-    value.version >= 1 &&
-    Object.entries(OPTIONAL_TEXT_LIMITS).every(
-      ([key, max]) =>
-        !Object.hasOwn(value, key) ||
-        value[key] === null ||
-        (typeof value[key] === "string" && [...value[key]].length <= max),
-    )
-  );
 }
 
 function readAccountPage(value: unknown): AccountPage {
@@ -122,15 +42,6 @@ function readAccountPage(value: unknown): AccountPage {
   }
   return value as unknown as AccountPage;
 }
-
-const ACCOUNT_COLUMNS: readonly Column<Account>[] = [
-  { header: "ID", value: (account) => account.id },
-  { header: "NAME", value: (account) => account.name },
-  { header: "TYPE", value: (account) => account.type },
-  { header: "CURRENCY", value: (account) => account.currency },
-  { header: "STATUS", value: (account) => account.status },
-  { header: "NET WORTH", value: (account) => String(account.includeInNetWorth) },
-];
 
 function invocationError(message: string): CommandResult {
   return { stdout: "", stderr: `Error: ${message}\n`, exitCode: 2 };

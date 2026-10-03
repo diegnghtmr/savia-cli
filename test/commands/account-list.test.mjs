@@ -24,10 +24,29 @@ const SECOND = { ...ACCOUNT, id: OVERRIDE, name: "Savings", type: "savings" };
 const terminal = (items = [ACCOUNT]) => ({ items, pageInfo: { hasNextPage: false } });
 
 // Local handler keeps this slice independent of the shared fake API surfaces.
-async function fixture(fn, { reply = () => terminal(), config = { workspace_id: WORKSPACE }, credential = true } = {}) {
+async function fixture(
+  fn,
+  { reply = () => terminal(), config = { workspace_id: WORKSPACE }, credential = true, isolateRootProbes = false } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "savia-account-list-"));
   const requests = [];
+  const rootProbes = [];
   const api = await startFakeApi((req, res) => {
+    // Observed local Go probes are not CLI pages. Keep this exclusion opt-in,
+    // unauthenticated, GET-only and exact-path; never exclude a mutation.
+    if (
+      isolateRootProbes &&
+      req.method === "GET" &&
+      req.url === "/" &&
+      req.headers["user-agent"] === "Go-http-client/1.1" &&
+      req.headers.authorization === undefined &&
+      req.headers["x-workspace-id"] === undefined
+    ) {
+      rootProbes.push({ method: req.method, url: req.url });
+      res.writeHead(404);
+      res.end();
+      return;
+    }
     requests.push({ method: req.method, url: req.url, headers: req.headers });
     const response = reply(requests.length, req);
     res.writeHead(response.status ?? 200, {
@@ -55,7 +74,7 @@ async function fixture(fn, { reply = () => terminal(), config = { workspace_id: 
         NODE_OPTIONS: `--import=${new URL("../network-sentinel.mjs", import.meta.url)}`,
         ...env,
       });
-    await fn({ run, requests, dir, apiUrl: api.baseUrl });
+    await fn({ run, requests, rootProbes, dir, apiUrl: api.baseUrl });
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });
@@ -397,14 +416,57 @@ for (const status of [401, 403, 422, 429, 500]) {
     ));
 }
 
-test("account-list: --all caps a non-converging API at 1000 requests", () =>
+test("account-list: root-probe isolation retains mutations and every CLI-like request", () =>
   fixture(
-    async ({ run, requests }) => {
+    async ({ requests, rootProbes, apiUrl }) => {
+      const retained = [
+        { method: "POST", path: "/", headers: { "user-agent": "Go-http-client/1.1" } },
+        { method: "GET", path: "/", headers: { "user-agent": "savia-cli/test" } },
+        { method: "GET", path: "/", headers: { "user-agent": "Go-http-client/1.1", authorization: `Bearer ${TOKEN}` } },
+        { method: "GET", path: "/", headers: { "user-agent": "Go-http-client/1.1", "x-workspace-id": WORKSPACE } },
+        { method: "GET", path: "/v1/accounts", headers: { "user-agent": "Go-http-client/1.1" } },
+      ];
+      for (const request of retained) {
+        const response = await fetch(`${apiUrl}${request.path}`, { method: request.method, headers: request.headers });
+        assert.equal(response.status, 200);
+        await response.text();
+      }
+      assert.deepEqual(
+        requests.map(({ method, url }) => ({ method, url })),
+        retained.map(({ method, path }) => ({ method, url: path })),
+      );
+      // Extra environmental GET probes may arrive, but none of these five requests are excluded.
+      assert.ok(rootProbes.every((probe) => probe.method === "GET" && probe.url === "/"));
+    },
+    { isolateRootProbes: true },
+  ));
+
+test("account-list: --all caps a non-converging API at 1000 account requests despite unrelated root probes", () =>
+  fixture(
+    async ({ run, requests, rootProbes, apiUrl }) => {
+      const probes = [];
+      for (let n = 0; n < 2; n++) {
+        const response = await fetch(`${apiUrl}/`, { headers: { "user-agent": "Go-http-client/1.1" } });
+        probes.push(response.status);
+        await response.text();
+      }
       const result = await run(["--all", "--quiet"]);
       assert.equal(result.status, 1);
       assert.equal(result.stdout, "");
       assert.match(result.stderr, /maximum of 1000 pages/);
+      const counts = new Map();
+      for (const request of requests) counts.set(request.url, (counts.get(request.url) ?? 0) + 1);
       assert.equal(requests.length, 1000);
+      assert.equal(counts.size, 1000);
+      assert.deepEqual(probes, [404, 404]);
+      assert.ok(rootProbes.length >= 2);
+      assert.ok(requests.every((request) => request.method === "GET" && request.url.startsWith("/v1/accounts?")));
+      const urls = requests.map((request) => new URL(request.url, apiUrl));
+      assert.equal(urls[0].searchParams.get("cursor"), null);
+      for (let n = 1; n < urls.length; n++) assert.equal(urls[n].searchParams.get("cursor"), `cursor-${n}`);
     },
-    { reply: (count) => ({ items: [], pageInfo: { hasNextPage: true, nextCursor: `cursor-${count}` } }) },
+    {
+      isolateRootProbes: true,
+      reply: (count) => ({ items: [], pageInfo: { hasNextPage: true, nextCursor: `cursor-${count}` } }),
+    },
   ));

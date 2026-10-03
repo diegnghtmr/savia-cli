@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing is available; account writes are not yet implemented. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing and creation are available; update and close are not yet implemented. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -32,6 +32,7 @@ Usage:
   savia workspace use <id|name> [--output table|json|csv] [--quiet]
   savia workspace show [<id>] [--output table|json|csv] [--quiet]
   savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]
+  savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -48,6 +49,7 @@ Commands:
   workspace use  Set the active workspace by id or exact name.
   workspace show Show the active (or given) workspace.
   account list   List accounts in the selected workspace.
+  account create Create an account after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -183,7 +185,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, and `account list` succeed. Other invocations print the generic usage error to
+list/use/show`, and `account list/create` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -194,7 +196,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list`) shares the same small flag/rendering layer:
+and `savia account list/create`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -238,7 +240,7 @@ when a `403` body names one, and maps to an exit code from this table
 | `8` | Conflict or validation (`409`/`422`) |
 | `9` | Rate limited (`429`) |
 | `10` | Server error (`5xx`) |
-| `130` | Cancelled (`SIGINT`, `auth login` only) |
+| `130` | Cancelled (`auth login`, or refusal/EOF/Ctrl+C during write confirmation) |
 
 ### Workspaces
 
@@ -290,8 +292,66 @@ savia account list --cursor '<opaque cursor>' --quiet
   `hasNextPage: true` without a usable cursor fails clearly; `--all` also
   fails if the API has not terminated after 1000 pages.
 
-Account create, update, and close are not available yet. No other financial
-commands are implemented by this slice.
+#### Create an account safely
+
+`savia account create --input account.json` calls `POST /v1/accounts`.
+It requires a bearer token authorized for `accounts:write`, a UUID workspace,
+and a UUID `Idempotency-Key`. The default login requests **read scopes only**;
+`--yes` never grants write privileges. Obtain a token with the required scope
+through the existing authorization flow; server authorization remains authoritative.
+
+Example `account.json` (money minor units are strings, even for huge amounts):
+
+```json
+{
+  "name": "Everyday",
+  "type": "checking",
+  "currency": "COP",
+  "openingBalance": { "amountMinor": "-125000", "currency": "COP" },
+  "openingBalanceDate": "2026-01-15",
+  "includeInNetWorth": true
+}
+```
+
+```sh
+# Interactive: preview, then explicitly type yes or no.
+savia account create --input account.json
+# Automation: still previews on stderr, but does not prompt.
+savia account create --input account.json --yes --output json
+# Deliberate retry: use the original key, workspace, and identical body.
+savia account create --input account.json --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+- Input must be a regular UTF-8 JSON object file, at most **64 KiB**.
+  Invalid files/shapes fail before any POST, without echoing file contents.
+  Required: `name` (1–120 characters), `type` (`cash`, `savings`, `checking`,
+  `digital_wallet`, `credit_card`, `loan`, `investment_manual`, `receivable`,
+  or `generic`), and uppercase three-letter `currency`. The server checks
+  active ISO 4217 codes. Optional: `openingBalance` (only `amountMinor`, a
+  signed integer string, and `currency`), `openingBalanceDate` (valid
+  `YYYY-MM-DD`), `institution` (up to 120), `maskedNumber` (up to 32),
+  `description` (up to 500), and boolean `includeInNetWorth`. Unknown fields
+  are rejected; omitted defaults are left to the API.
+- Preview always goes to **stderr**, including with `--yes`/`--quiet`, before
+  the request: method, path, workspace, payload and idempotency key. Terminal
+  controls are escaped; bearer tokens and secret headers are never included.
+  Financial input is intentionally visible there: protect captured stderr.
+- Without `--yes`, stdin must be a TTY and explicit `yes` is required.
+  Refusal, EOF or Ctrl+C during confirmation sends zero writes (exit `130`).
+  Noninteractive input without `--yes` fails (exit `2`), after preview.
+- Omit `--idempotency-key` to generate a UUID once per invocation. Record the
+  displayed key for a deliberate retry. **No automatic retries** occur on
+  network, timeout or server errors: the write may already have succeeded.
+  Reuse the same key and identical body in the same workspace/API when
+  retrying; a changed body can conflict (`409`). A new key is a new operation,
+  not a replay guarantee. Replay availability/retention is server-controlled;
+  if uncertain, reconcile account state before attempting another operation.
+- Success uses the list's table/CSV columns. JSON prints the raw **Account**,
+  not an envelope; `--quiet` prints only the created account's ID. Output flags
+  never suppress preview or API authorization errors.
+
+Account update and close are not available yet. No other financial commands
+are implemented by this slice.
 
 ## Environment variables
 

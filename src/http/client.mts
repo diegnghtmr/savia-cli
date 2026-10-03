@@ -152,11 +152,10 @@ export async function getJson<T>(baseUrl: URL, path: string, options: RequestOpt
 }
 
 /**
- * Performs an unauthenticated POST with a JSON body and parses the JSON
- * response, identically to getJson otherwise. Used by the CLI device
- * authorization flow (T4, `security: []` in docs/savia-openapi.yaml on both
- * `/v1/cli/device/authorize` and `/v1/cli/device/token`) -- no caller of
- * this function sends an Authorization header.
+ * Performs one POST with a JSON body and parses the JSON response,
+ * identically to getJson otherwise. Device authorization supplies no bearer
+ * header; the workspace write wrapper supplies authentication and idempotency
+ * headers through options. This function never retries a mutation.
  */
 export async function postJson<T>(baseUrl: URL, path: string, body: unknown, options: RequestOptions = {}): Promise<T> {
   const response = await sendRequest(baseUrl, path, "POST", { ...options, body });

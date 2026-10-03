@@ -1,4 +1,5 @@
-import { getJsonWithAuth, type RequestOptions } from "./client.mjs";
+import { getJsonWithAuth, postJson, type RequestOptions } from "./client.mjs";
+import { ApiProblemError, NotAuthenticatedError } from "./errors.mjs";
 
 /**
  * D5's authenticated request groundwork for T6-T12's workspace-scoped
@@ -24,6 +25,32 @@ export function resolveWorkspaceId(flagWorkspaceId: string | undefined, configWo
   const workspaceId = flagWorkspaceId ?? configWorkspaceId;
   if (workspaceId === undefined) throw new NoActiveWorkspaceError();
   return workspaceId;
+}
+
+/** One authenticated workspace JSON write, with no mutation retries. */
+export async function postJsonWorkspaceScoped<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  workspaceId: string,
+  idempotencyKey: string,
+  body: unknown,
+  options: RequestOptions = {},
+): Promise<T> {
+  try {
+    return await postJson<T>(baseUrl, path, body, {
+      ...options,
+      headers: {
+        ...options.headers,
+        authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        "idempotency-key": idempotencyKey,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
 }
 
 /** An authenticated GET that also sends `X-Workspace-Id: workspaceId`, for a workspace-scoped operation. */
