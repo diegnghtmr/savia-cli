@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation is available; transfer exchange is not yet implemented. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -39,6 +39,7 @@ Usage:
   savia transaction add --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia transaction update <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
   savia transaction void <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
+  savia transfer create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -62,6 +63,7 @@ Commands:
   transaction add Add a transaction after preview and consent.
   transaction update Update a transaction after preview and consent.
   transaction void Void a transaction with a reason after preview and consent.
+  transfer create Create a transfer after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -197,7 +199,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -208,7 +210,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void` and `savia transfer create`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -274,6 +276,74 @@ selected in the first place.
 - `savia workspace show [<id>]` — shows the given workspace, or the active
   one (config `workspace_id`) when none is given; a clear error (exit `1`)
   when neither is available, checked before any network call.
+
+### Create a transfer safely
+
+`savia transfer create --input transfer.json` sends exactly one authenticated,
+keyed `POST /v1/transfers` in the selected UUID workspace. CLI tokens need
+`transactions:write`. The API describes this as a same-currency transfer;
+account eligibility and financial business rules remain server-owned.
+The CLI does not look up accounts or synthesize two transaction writes.
+
+Example `transfer.json`:
+
+```json
+{
+  "sourceAccountId": "4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "destinationAccountId": "0c9e4f2a-1111-4b22-9c33-abcdefabcdef",
+  "amount": { "amountMinor": "12500", "currency": "USD" },
+  "occurredAt": "2026-01-15T23:45:01-05:00",
+  "description": "Move funds between accounts"
+}
+```
+
+```sh
+savia transfer create --input transfer.json
+savia transfer create --input transfer.json --yes --output json
+# Deliberate retry: reuse the recorded key and all original inputs.
+savia transfer create --input transfer.json --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+| Input | Contract |
+| --- | --- |
+| `sourceAccountId`, `destinationAccountId` | Required whole UUID strings |
+| `amount` | Required strict Money: signed integer-string `amountMinor`, uppercase three-letter `currency` |
+| `occurredAt` | Required valid date-time; preserve the supplied timestamp/offset |
+| `fee` | Optional strict Money; null is not allowed |
+| `description` | Optional string up to 500 Unicode code points, or null |
+
+Input is a regular UTF-8 JSON object of at most **65,536 bytes**. Unknown fields
+are rejected. Omitted fields remain omitted, null description is retained, and
+signed/huge/leading-zero amounts are not converted to Number. No positivity,
+account-inequality, fee-currency or sum restrictions are invented client-side.
+No rate calculations, provenance fields or configuration writes are added.
+
+**Preview and consent:** stderr always shows method/path, workspace, key and
+escaped payload, even with `--yes` or `--quiet`. A supplied UUID key is preserved;
+otherwise one key is generated and reused for preview/header. TTY confirmation
+requires explicit consent; no/EOF/Ctrl+C during confirmation sends no write.
+Noninteractive input requires `--yes`, which bypasses confirmation only, not
+preview or API authorization. `--if-match`, query/filter flags and exchange
+rate flags are not supported.
+
+**Uncertain failures:** there is no automatic retry after Retry-After, server
+failure, socket drop or timeout. An error can follow a successful write. Record
+the preview key for a deliberate retry with unchanged payload and workspace/API;
+a new key is not a replay guarantee. Local fake API tests do not prove backend
+atomicity, replay behavior or production integration.
+
+**Output:** the documented `201` response is a raw, strict Transfer; existing
+schema-valid JSON 2xx handling remains, while empty `204` fails validation.
+Required fields are `id`, source/destination account IDs and Money amounts,
+`occurredAt` and status (`draft`, `pending`, `confirmed`, `reconciled`, `voided`).
+Optional fee and transactionId are nonnullable; exchangeRate/referenceRate may
+be null or signed decimal strings. Description, executedRate, source, createdAt,
+version and ConvertedMoney are not response fields. Returned values need not
+match the request. JSON preserves the raw singleton, quiet prints its returned
+ID, and table/CSV use ID, STATUS, SOURCE ACCOUNT ID, DESTINATION ACCOUNT ID,
+SOURCE AMOUNT, DESTINATION AMOUNT, OCCURRED AT. Both amount columns use exact
+currency-aware minor-unit Intl formatting; timestamps retain original offsets,
+with no timezone policy expansion. Transfer exchange remains a separate unit.
 
 ### Transactions
 
