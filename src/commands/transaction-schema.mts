@@ -204,6 +204,33 @@ export function isCreateTransactionRequest(value: unknown): value is Record<stri
   );
 }
 
+/** UpdateTransactionRequest is nonempty and cannot change the top-level type/account/amount. */
+export function isUpdateTransactionRequest(value: unknown): value is Record<string, unknown> {
+  const uuid = (candidate: unknown): candidate is string => isUuid(candidate) && candidate.length === 36;
+  const updateTags = (candidate: unknown): boolean =>
+    Array.isArray(candidate) && tags(candidate) && candidate.every(uuid);
+  const updateSplit = (candidate: unknown): boolean =>
+    isRecord(candidate) &&
+    isSplit(candidate) &&
+    uuid(candidate.categoryId) &&
+    (!Object.hasOwn(candidate, "tagIds") || updateTags(candidate.tagIds));
+  const nullableIds = ["categoryId", "payeeId"];
+  const keys = ["occurredAt", "status", "tagIds", "splits", ...nullableIds, ...Object.keys(TEXT_LIMITS)];
+  return (
+    isRecord(value) &&
+    Object.keys(value).length > 0 &&
+    onlyKeys(value, keys) &&
+    (!Object.hasOwn(value, "occurredAt") ||
+      (isDateTime(value.occurredAt) && value.occurredAt === value.occurredAt.trim())) &&
+    (!Object.hasOwn(value, "status") ||
+      (typeof value.status === "string" && ["draft", "pending", "confirmed"].includes(value.status))) &&
+    nullableIds.every((key) => !Object.hasOwn(value, key) || value[key] === null || uuid(value[key])) &&
+    Object.entries(TEXT_LIMITS).every(([key, max]) => !Object.hasOwn(value, key) || nullableText(value[key], max)) &&
+    (!Object.hasOwn(value, "tagIds") || updateTags(value.tagIds)) &&
+    (!Object.hasOwn(value, "splits") || (Array.isArray(value.splits) && value.splits.every(updateSplit)))
+  );
+}
+
 export function readTransactionPage(value: unknown): TransactionPage {
   const malformed = () => new TransactionResponseError("the Savia API returned an unexpected transaction page.");
   if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isTransaction)) throw malformed();

@@ -66,6 +66,122 @@ test("patch-json-workspace-scoped:one JSON PATCH with authoritative auth/workspa
   }
 });
 
+for (const ifMatch of [undefined, 'W/"version-1"']) {
+  test(`patch-json-keyed-workspace-scoped: required key and authoritative headers, If-Match ${ifMatch}`, async () => {
+    assert.equal(
+      typeof authenticated.patchJsonKeyedWorkspaceScoped,
+      "function",
+      "missing explicitly keyed PATCH helper",
+    );
+    const requests = [];
+    const api = await startFakeApi(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      if (
+        req.method === "GET" &&
+        req.url === "/" &&
+        body === "" &&
+        req.headers["user-agent"] === "Go-http-client/1.1" &&
+        req.headers.authorization === undefined &&
+        req.headers["x-workspace-id"] === undefined
+      ) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      requests.push({ method: req.method, path: req.url, body, headers: req.headers });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    try {
+      const key = "0c9e4f2a-1111-4b22-9c33-abcdefabcdef";
+      const payload = { categoryId: null, notes: "Unchanged" };
+      const result = await authenticated.patchJsonKeyedWorkspaceScoped(
+        new URL(api.baseUrl),
+        "/v1/transactions/id",
+        "token",
+        "workspace",
+        key,
+        payload,
+        ifMatch,
+        {
+          headers: {
+            authorization: "wrong",
+            Authorization: "wrong-case",
+            "x-workspace-id": "wrong",
+            "X-Workspace-Id": "wrong-case",
+            "idempotency-key": "wrong",
+            "Idempotency-Key": "wrong-case",
+            "if-match": "wrong",
+            "If-Match": "wrong-case",
+            "x-test": "kept",
+          },
+        },
+      );
+      assert.deepEqual(result, { ok: true });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, "PATCH");
+      assert.equal(requests[0].path, "/v1/transactions/id");
+      assert.deepEqual(JSON.parse(requests[0].body), payload);
+      assert.equal(requests[0].headers.authorization, "Bearer token");
+      assert.equal(requests[0].headers["x-workspace-id"], "workspace");
+      assert.equal(requests[0].headers["idempotency-key"], key);
+      assert.equal(requests[0].headers["if-match"], ifMatch);
+      assert.equal(requests[0].headers["x-test"], "kept");
+    } finally {
+      await api.close();
+    }
+  });
+}
+
+test("patch-json-keyed-workspace-scoped: 401 maps to fixed authentication error without retry", async () => {
+  assert.equal(typeof authenticated.patchJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed PATCH helper");
+  let writes = 0;
+  const api = await startFakeApi((req, res) => {
+    if (req.method === "PATCH") writes++;
+    res.writeHead(401, { "content-type": "application/problem+json" });
+    res.end(
+      JSON.stringify({ type: "about:blank", title: "Rejected", status: 401, code: "unauthorized", traceId: "test" }),
+    );
+  });
+  try {
+    await assert.rejects(
+      authenticated.patchJsonKeyedWorkspaceScoped(
+        new URL(api.baseUrl),
+        "/v1/transactions/id",
+        "token",
+        "workspace",
+        "0c9e4f2a-1111-4b22-9c33-abcdefabcdef",
+        { notes: null },
+      ),
+      { name: "NotAuthenticatedError" },
+    );
+    assert.equal(writes, 1);
+  } finally {
+    await api.close();
+  }
+});
+
+test("patch-json-workspace-scoped: account metadata remains keyless with absent precondition", async () => {
+  const requests = [];
+  const api = await startFakeApi((req, res) => {
+    requests.push({ method: req.method, headers: req.headers });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  try {
+    await authenticated.patchJsonWorkspaceScoped(new URL(api.baseUrl), "/v1/accounts/id", "token", "workspace", {
+      description: null,
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "PATCH");
+    assert.equal(requests[0].headers["idempotency-key"], undefined);
+    assert.equal(requests[0].headers["if-match"], undefined);
+  } finally {
+    await api.close();
+  }
+});
+
 test("resolve-workspace-id:the---workspace-flag-wins-over-config", () => {
   assert.equal(resolveWorkspaceId("flag-id", "config-id"), "flag-id");
 });

@@ -79,6 +79,39 @@ export async function patchJsonWorkspaceScoped<T>(
   }
 }
 
+/** Financial PATCH requires an explicit replay key; account metadata keeps its separate keyless API. */
+export async function patchJsonKeyedWorkspaceScoped<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  workspaceId: string,
+  idempotencyKey: string,
+  body: unknown,
+  ifMatch?: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  // Header names are case-insensitive. Remove every caller spelling of protected headers.
+  const protectedHeaders = ["authorization", "x-workspace-id", "idempotency-key", "if-match"];
+  const headers = Object.fromEntries(
+    Object.entries(options.headers ?? {}).filter(([name]) => !protectedHeaders.includes(name.toLowerCase())),
+  );
+  try {
+    return await patchJson<T>(baseUrl, path, body, {
+      ...options,
+      headers: {
+        ...headers,
+        authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        "idempotency-key": idempotencyKey,
+        ...(ifMatch === undefined ? {} : { "if-match": ifMatch }),
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
+}
+
 /** An authenticated GET that also sends `X-Workspace-Id: workspaceId`, for a workspace-scoped operation. */
 export async function getJsonWorkspaceScoped<T>(
   baseUrl: URL,
