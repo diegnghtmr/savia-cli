@@ -231,6 +231,13 @@ export function isUpdateTransactionRequest(value: unknown): value is Record<stri
   );
 }
 
+/** Void requires only a verbatim reason; whitespace is valid and length counts Unicode code points. */
+export function isVoidTransactionRequest(value: unknown): value is { reason: string } {
+  if (!isRecord(value) || !onlyKeys(value, ["reason"]) || typeof value.reason !== "string") return false;
+  const length = [...value.reason].length;
+  return length >= 3 && length <= 500;
+}
+
 export function readTransactionPage(value: unknown): TransactionPage {
   const malformed = () => new TransactionResponseError("the Savia API returned an unexpected transaction page.");
   if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isTransaction)) throw malformed();

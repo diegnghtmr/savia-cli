@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, and updates are available; transaction void is not yet implemented. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -38,6 +38,7 @@ Usage:
   savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]
   savia transaction add --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia transaction update <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
+  savia transaction void <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -60,6 +61,7 @@ Commands:
   transaction list List transactions in the selected workspace.
   transaction add Add a transaction after preview and consent.
   transaction update Update a transaction after preview and consent.
+  transaction void Void a transaction with a reason after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -195,7 +197,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -206,7 +208,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -278,8 +280,8 @@ selected in the first place.
 `savia transaction list` calls only `GET /v1/transactions` with bearer auth
 and the selected UUID workspace's `X-Workspace-Id`. CLI tokens need
 `transactions:read`. It does not mutate data, request consent, resolve names,
-or persist a workspace override. Creation and updates are described below;
-transaction void remains a separate, not yet implemented command.
+or persist a workspace override. Creation, updates, and reason-bearing void
+operations are described below.
 
 ```sh
 savia transaction list
@@ -429,6 +431,52 @@ savia transaction update 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --input update.jso
   strings and timestamps; quiet prints the returned ID. Table/CSV reuse the
   exact minor-unit formatting and original timestamp/offset policy above.
   Validation does not force returned fields to equal requested values.
+
+#### Void a transaction with a reason
+
+`savia transaction void <id> --input void.json` sends one authenticated,
+keyed `POST /v1/transactions/{id}/void`. This is a **server-side compensating
+operation**, not physical deletion, DELETE, or a bodyless close. CLI tokens
+need `transactions:write`; the server decides business eligibility, including
+restrictions on reconciled transactions.
+
+Example `void.json`:
+
+```json
+{ "reason": "Duplicate entry recorded in error" }
+```
+
+```sh
+savia transaction void 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --input void.json
+savia transaction void 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --input void.json --yes --if-match '"version-1"' --output json
+# For a deliberate retry, reuse the recorded key and all original inputs.
+savia transaction void 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --input void.json --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+- Input must be a regular UTF-8 JSON object of at most **64 KiB**, containing
+  **only** `reason`: a required string of **3–500 Unicode code points**.
+  Null, unknown keys, and shorter/longer strings are rejected before a request.
+  The reason is preserved verbatim: no trimming, normalization or additional
+  nonblank rule. Whitespace-only strings meeting the length bounds are valid.
+- Transaction ID, workspace and supplied idempotency key must be whole UUIDs.
+  If the key is omitted, one key is generated and reused in preview/header.
+  Optional `--if-match` follows update's transportability policy and sends the
+  raw quoted value; stale `412` maps to exit `8`. No ETag fetch/output is added.
+- Preview always goes to stderr, including with `--yes` or `--quiet`, and
+  escapes controls without changing the reason. TTY confirmation is explicit;
+  refusal, EOF or Ctrl+C during confirmation sends no write. Noninteractive
+  input requires `--yes` after preview. This flag grants no API scope.
+- No lookup GET or automatic retry occurs, including after Retry-After,
+  timeout, socket drop or server failure. An uncertain failure may follow a
+  successful operation. Record the preview key and reuse unchanged payload,
+  target, workspace/API and precondition for a deliberate retry; a new key is
+  not a replay guarantee. Fake API invocations do not prove backend exactly-once.
+- The documented `200` response is a raw Transaction. Existing schema-valid
+  generic 2xx handling remains; empty `204` is not a valid Transaction.
+  Validation does not invent a returned-status-equals-voided or matching-ID
+  restriction. JSON preserves returned money strings/timestamps; quiet prints
+  the returned ID. Table/CSV reuse exact minor-unit formatting and original
+  timestamp/offset rendering, with no timezone policy expansion.
 
 ### Accounts
 
