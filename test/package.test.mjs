@@ -30,6 +30,7 @@ const authored = [
   "src/commands/auth-logout.mts",
   "src/commands/auth-status.mts",
   "src/commands/config.mts",
+  "src/commands/transaction-add.mts",
   "src/commands/transaction-list.mts",
   "src/commands/transaction-schema.mts",
   "src/commands/workspace.mts",
@@ -62,6 +63,7 @@ const authored = [
   "test/commands/account-close.test.mjs",
   "test/commands/account-create.test.mjs",
   "test/commands/account-update.test.mjs",
+  "test/commands/transaction-add.test.mjs",
   "test/commands/transaction-list.test.mjs",
   "test/cli/input.test.mjs",
   "test/cli/sensitive-write.test.mjs",
@@ -120,7 +122,7 @@ test("package:installed-bin", () => {
       [invoke(fixture.path, ["--help"]).status, invoke(fixture.path, ["--help"]).stdout],
       [
         0,
-        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n  savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]\n  savia workspace use <id|name> [--output table|json|csv] [--quiet]\n  savia workspace show [<id>] [--output table|json|csv] [--quiet]\n  savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]\n  savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]\n\nCommands:\n  doctor         Show local runtime diagnostics.\n  api ping       Check API connectivity (GET /health).\n  config get     Print a stored config value.\n  config set     Store a config value.\n  config unset   Remove a stored config value.\n  config list    List stored config values.\n  config path    Print the config file path.\n  auth status    Show whether the CLI is authenticated.\n  auth logout    Remove the stored Savia CLI credential.\n  auth login     Log in via device authorization.\n  workspace list List workspaces the token can see.\n  workspace use  Set the active workspace by id or exact name.\n  workspace show Show the active (or given) workspace.\n  account list   List accounts in the selected workspace.\n  account create Create an account after preview and consent.\n  account update Update account metadata after preview and consent.\n  account close  Close an account after preview and consent.\n  transaction list List transactions in the selected workspace.\n",
+        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n  savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]\n  savia workspace use <id|name> [--output table|json|csv] [--quiet]\n  savia workspace show [<id>] [--output table|json|csv] [--quiet]\n  savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]\n  savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]\n  savia transaction add --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n\nCommands:\n  doctor         Show local runtime diagnostics.\n  api ping       Check API connectivity (GET /health).\n  config get     Print a stored config value.\n  config set     Store a config value.\n  config unset   Remove a stored config value.\n  config list    List stored config values.\n  config path    Print the config file path.\n  auth status    Show whether the CLI is authenticated.\n  auth logout    Remove the stored Savia CLI credential.\n  auth login     Log in via device authorization.\n  workspace list List workspaces the token can see.\n  workspace use  Set the active workspace by id or exact name.\n  workspace show Show the active (or given) workspace.\n  account list   List accounts in the selected workspace.\n  account create Create an account after preview and consent.\n  account update Update account metadata after preview and consent.\n  account close  Close an account after preview and consent.\n  transaction list List transactions in the selected workspace.\n  transaction add Add a transaction after preview and consent.\n",
       ],
     );
   } finally {
@@ -187,6 +189,7 @@ test("package:static-audit", () => {
       "package/dist/commands/auth-logout.mjs",
       "package/dist/commands/auth-status.mjs",
       "package/dist/commands/config.mjs",
+      "package/dist/commands/transaction-add.mjs",
       "package/dist/commands/transaction-list.mjs",
       "package/dist/commands/transaction-schema.mjs",
       "package/dist/commands/workspace.mjs",
@@ -269,6 +272,8 @@ test("package:readme-parity", () => {
   assert.match(readme, /does not provide identity or SDK behavior/);
   assert.match(readme, /savia account list/);
   assert.match(readme, /savia transaction list/);
+  assert.match(readme, /savia transaction add --input/);
+  assert.match(readme, /Transaction listing and creation are available/);
   assert.match(readme, /preserve their original timestamp and offset/);
   assert.match(readme, /savia api ping/);
   assert.match(readme, /savia auth status/);

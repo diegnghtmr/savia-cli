@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing is also available; transaction writes are not yet implemented. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing and creation are available; transaction update and void are not yet implemented. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -36,6 +36,7 @@ Usage:
   savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
   savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
   savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]
+  savia transaction add --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -56,6 +57,7 @@ Commands:
   account update Update account metadata after preview and consent.
   account close  Close an account after preview and consent.
   transaction list List transactions in the selected workspace.
+  transaction add Add a transaction after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -191,7 +193,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -202,7 +204,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -274,8 +276,8 @@ selected in the first place.
 `savia transaction list` calls only `GET /v1/transactions` with bearer auth
 and the selected UUID workspace's `X-Workspace-Id`. CLI tokens need
 `transactions:read`. It does not mutate data, request consent, resolve names,
-or persist a workspace override. Transaction add/update/void are separate,
-not yet implemented commands.
+or persist a workspace override. Creation is described below; transaction
+update/void remain separate, not yet implemented commands.
 
 ```sh
 savia transaction list
@@ -313,6 +315,66 @@ savia transaction list --cursor '<opaque cursor>' --quiet
 
 These are local CLI behaviors; loopback tests do not prove production API
 integration or native platform credential storage.
+
+#### Add a transaction safely
+
+`savia transaction add --input transaction.json` sends one authenticated
+`POST /v1/transactions` with a UUID workspace and UUID `Idempotency-Key`.
+CLI tokens need `transactions:write`; default login requests read scopes only,
+and `--yes` never grants privileges. There is no lookup GET, automatic retry,
+If-Match flag, or response ETag output for this command.
+
+Example `transaction.json`:
+
+```json
+{
+  "type": "expense",
+  "accountId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "amount": { "amountMinor": "1234", "currency": "USD" },
+  "occurredAt": "2026-01-15T23:45:01-05:00",
+  "description": "Groceries",
+  "categoryId": null
+}
+```
+
+```sh
+# Interactive: preview, then explicitly confirm yes or no.
+savia transaction add --input transaction.json
+# Automation: preview still goes to stderr, with no prompt.
+savia transaction add --input transaction.json --yes --output json
+# Deliberate retry uses the recorded key and identical payload/workspace/API.
+savia transaction add --input transaction.json --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+- Input must be a readable regular UTF-8 JSON object file, at most **64 KiB**.
+  Required: `type`, UUID `accountId`, `amount`, and date-time `occurredAt`.
+  Types: `income`, `expense`, `adjustment`, `refund`, `debt_payment`,
+  `fund_contribution`. Money contains only signed integer-string `amountMinor`
+  and uppercase three-letter `currency`; huge values and leading zeros stay
+  unchanged, never converted to Number.
+- Optional `status`: `draft`, `pending`, `confirmed`. Omission is preserved;
+  the contract's confirmed default belongs to the server. Optional nullable
+  UUIDs: `categoryId`, `payeeId`, `receiptId`. Nullable text: `description`
+  up to 500 code points and `notes` up to 2000. `tagIds` must contain unique
+  UUIDs. Each split requires Money `amount` and a nonnullable category UUID,
+  with optional nullable `notes` up to 500 and unique UUID `tagIds`.
+  Unknown fields, including `source`, are rejected. The CLI does not impose
+  positivity, split sums, matching currencies, or other business rules.
+- The key, method, path, workspace and payload always preview on **stderr**,
+  even with `--yes`/`--quiet`; controls are escaped and tokens excluded.
+  Financial payloads are visible: protect captured stderr. Without `--yes`,
+  explicit TTY consent is required. Refusal, EOF or Ctrl+C during confirmation
+  sends zero writes; noninteractive use without `--yes` fails after preview.
+- A supplied key must be a UUID; otherwise one is generated once and displayed.
+  Record it for deliberate retries. A timeout, network or server failure may
+  follow a successful write: **no automatic retry** occurs. A new key is a new
+  operation, not a replay guarantee; local fake requests do not prove backend
+  exactly-once behavior.
+- The documented success is a raw Transaction, not a wrapper or empty 204.
+  JSON preserves returned fields; quiet prints its ID. Table/CSV reuse the
+  exact minor-unit amounts, escaped cells and original timestamp/offset policy
+  above. Returned values are validated against Transaction, not forced to
+  match requested status/type/account. API failures use shared exit codes.
 
 ### Accounts
 

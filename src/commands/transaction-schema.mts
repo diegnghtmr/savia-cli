@@ -163,6 +163,47 @@ export function isTransaction(value: unknown): value is Transaction {
   );
 }
 
+/** CreateTransactionRequest only; preserve omitted defaults and reuse the response's value checks. */
+export function isCreateTransactionRequest(value: unknown): value is Record<string, unknown> {
+  // Require whole UUID input strings without changing legacy response/list checks.
+  const uuid = (candidate: unknown): candidate is string => isUuid(candidate) && candidate.length === 36;
+  const createTags = (candidate: unknown): boolean =>
+    Array.isArray(candidate) && tags(candidate) && candidate.every(uuid);
+  const createSplit = (candidate: unknown): boolean =>
+    isRecord(candidate) &&
+    isSplit(candidate) &&
+    uuid(candidate.categoryId) &&
+    (!Object.hasOwn(candidate, "tagIds") || createTags(candidate.tagIds));
+  const nullableIds = ["categoryId", "payeeId", "receiptId"];
+  const keys = [
+    "type",
+    "accountId",
+    "amount",
+    "occurredAt",
+    "status",
+    "tagIds",
+    "splits",
+    ...nullableIds,
+    ...Object.keys(TEXT_LIMITS),
+  ];
+  return (
+    isRecord(value) &&
+    onlyKeys(value, keys) &&
+    typeof value.type === "string" &&
+    TYPES.includes(value.type) &&
+    uuid(value.accountId) &&
+    isMoney(value.amount) &&
+    isDateTime(value.occurredAt) &&
+    value.occurredAt === value.occurredAt.trim() &&
+    (!Object.hasOwn(value, "status") ||
+      (typeof value.status === "string" && ["draft", "pending", "confirmed"].includes(value.status))) &&
+    nullableIds.every((key) => !Object.hasOwn(value, key) || value[key] === null || uuid(value[key])) &&
+    Object.entries(TEXT_LIMITS).every(([key, max]) => !Object.hasOwn(value, key) || nullableText(value[key], max)) &&
+    (!Object.hasOwn(value, "tagIds") || createTags(value.tagIds)) &&
+    (!Object.hasOwn(value, "splits") || (Array.isArray(value.splits) && value.splits.every(createSplit)))
+  );
+}
+
 export function readTransactionPage(value: unknown): TransactionPage {
   const malformed = () => new TransactionResponseError("the Savia API returned an unexpected transaction page.");
   if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isTransaction)) throw malformed();
