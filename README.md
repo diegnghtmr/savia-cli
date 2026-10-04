@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing is also available; transaction writes are not yet implemented. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -35,6 +35,7 @@ Usage:
   savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
   savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
+  savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -54,6 +55,7 @@ Commands:
   account create Create an account after preview and consent.
   account update Update account metadata after preview and consent.
   account close  Close an account after preview and consent.
+  transaction list List transactions in the selected workspace.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -189,7 +191,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, and `account list/create/update/close` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -200,14 +202,14 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
   header row and no ANSI colors. JSON preserves API field values and key
   order: workspace lists print the items; account lists print the response
-  object with `items` and `pageInfo` (see Accounts below). CSV is RFC 4180 field quoting with a header row. Money and dates
-  in table/CSV output are formatted with `Intl`, using the locale from
+  object with `items` and `pageInfo` (transaction lists do too). CSV is RFC 4180 field quoting with a header row. Money and supported date views
+  in table/CSV output are formatted with `Intl` (transaction timestamps are preserved, as described below), using the locale from
   `LC_ALL`/`LC_MESSAGES`/`LANG` (first one set, POSIX `C`/`POSIX` treated as
   unset), falling back to `en-US` -- JSON output is never touched by this,
   since it stays raw.
@@ -266,6 +268,51 @@ selected in the first place.
 - `savia workspace show [<id>]` — shows the given workspace, or the active
   one (config `workspace_id`) when none is given; a clear error (exit `1`)
   when neither is available, checked before any network call.
+
+### Transactions
+
+`savia transaction list` calls only `GET /v1/transactions` with bearer auth
+and the selected UUID workspace's `X-Workspace-Id`. CLI tokens need
+`transactions:read`. It does not mutate data, request consent, resolve names,
+or persist a workspace override. Transaction add/update/void are separate,
+not yet implemented commands.
+
+```sh
+savia transaction list
+savia transaction list --account-id 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --from 2026-01-01 --to 2026-01-31
+savia transaction list --category-id 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --status confirmed --query 'groceries' --output csv
+savia transaction list --all --output json
+savia transaction list --cursor '<opaque cursor>' --quiet
+```
+
+- Default: exactly one page, limit `50`; `--limit` accepts `1`–`200`.
+  Cursors are opaque. `--all` retains every filter while following pages,
+  with the shared 1000-page cap. A nonterminal page needs a usable cursor;
+  terminal `nextCursor` can be absent or null. Without `--all`, a next cursor
+  is printed on stderr.
+- `--account-id` and `--category-id` accept UUIDs, not names. `--from` and
+  `--to` require real `YYYY-MM-DD` calendar dates and are sent unchanged.
+  The CLI does not infer a timezone, promise inclusive boundaries, or
+  impose an undocumented date-range ordering rule.
+- `--status`: `draft`, `pending`, `confirmed`, `reconciled`, or `voided`.
+  `--query` accepts up to 200 Unicode code points. There are no type, sort,
+  name-resolution, or timezone flags.
+- Table/CSV columns: `ID`, `TYPE`, `STATUS`, `ACCOUNT ID`, `AMOUNT`,
+  `OCCURRED AT`, `DESCRIPTION`. Amounts are scaled from exact integer-string
+  minor units using Intl currency fraction metadata and locale conventions;
+  no amount passes through JavaScript Number. Controls and bidi formatting
+  are escaped in rendered cells. `--quiet` prints transaction IDs only.
+- **Timestamp policy:** table/CSV preserve their original timestamp and offset.
+  No timezone flag or configured timezone conversion is implemented; the PRD's
+  localized, configured-timezone requirement therefore remains unmet.
+- JSON preserves the raw response, including signed huge/leading-zero money
+  strings, ConvertedMoney, splits, timestamps, and envelope extras. `--all`
+  combines items in page order and retains the final page's raw metadata.
+  Response checks follow Transaction and its nested contracts, not financial
+  sum/rate/business rules. Malformed pages produce no partial output.
+
+These are local CLI behaviors; loopback tests do not prove production API
+integration or native platform credential storage.
 
 ### Accounts
 

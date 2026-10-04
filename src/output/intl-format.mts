@@ -44,3 +44,22 @@ export function formatMoney(amount: string | number, currency: string, locale: s
   if (!Number.isFinite(numeric)) return String(amount);
   return new Intl.NumberFormat(locale, { style: "currency", currency }).format(numeric);
 }
+
+/** Exact signed integer minor units; Intl owns currency scale, grouping, digits and sign placement. */
+export function formatMinorMoney(amountMinor: string, currency: string, locale: string): string {
+  const formatter = new Intl.NumberFormat(locale, { style: "currency", currency });
+  const fractionDigits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
+  const scale = 10n ** BigInt(fractionDigits);
+  const negative = amountMinor.startsWith("-");
+  const magnitude = BigInt(negative ? amountMinor.slice(1) : amountMinor);
+  const whole = magnitude / scale;
+  // BigInt has no negative zero. This literal preserves the sign for -0 and negative fractions.
+  const signedWhole = negative ? (whole === 0n ? -0 : -whole) : whole;
+  const fraction = (magnitude % scale).toString().padStart(fractionDigits, "0");
+  const digits = new Intl.NumberFormat(locale, { useGrouping: false });
+  const localizedFraction = Array.from(fraction, (digit) => digits.format(BigInt(digit))).join("");
+  return formatter
+    .formatToParts(signedWhole)
+    .map((part) => (part.type === "fraction" ? localizedFraction : part.value))
+    .join("");
+}
