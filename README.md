@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions and report runs are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -44,6 +44,7 @@ Usage:
   savia budget show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]
   savia budget allocate <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <raw>] [--yes] [--output table|json|csv] [--quiet]
   savia fund contribute <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
+  savia report run --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -72,6 +73,10 @@ Commands:
   budget show    Show a budget in the selected workspace.
   budget allocate Write budget allocations after preview and consent.
   fund contribute Contribute to a fund after preview and consent.
+  report run     Run a report after preview and consent.
+
+Report run options:
+  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -228,6 +233,106 @@ expired, or rejected credentials exit `3` (401 uses the fixed authentication
 message), and HTTP errors use the shared exit-code table below. No failure is
 automatically retried.
 
+### Report run
+
+`savia report run --input <file>` sends one authenticated, workspace-scoped
+`POST /v1/report-runs`. CLI tokens need `reports:read`; authorization and report
+eligibility remain server-owned. The workspace comes from `--workspace` or active
+workspace config. There are no positional IDs, inline preset flags, query flags,
+or `--if-match`, and no If-Match header is sent. Creation is keyed and never
+retried automatically, including after a timeout, socket drop or server error.
+
+The input must be a regular UTF-8 JSON object of at most **65,536 bytes**; invalid
+UTF-8 is rejected. `format` is required and must be `json`, `csv` or `pdf`.
+Exactly one selector **key must be present**: `definitionId` (UUID or null), or
+`preset` (one of the following values or null):
+
+`monthly_summary`, `cash_flow`, `expenses`, `income`, `budget`, `net_worth`,
+`debts`, `funds`, `family_workspace`, `multi_currency`, `forecast`,
+`period_comparison`.
+
+A single null selector is valid: `{"definitionId":null,"format":"json"}` and
+`{"preset":null,"format":"csv"}` both satisfy the contract. Both selector keys,
+even both null, are invalid; neither key is also invalid. Optional `filters` is
+an open JSON object (not null or an array), allowing arbitrary nested JSON
+properties. No date-range, financial-limit or filter business rules are added.
+Unknown top-level properties are rejected; input is not normalized or redacted.
+
+Example `report.json`:
+
+```json
+{
+  "preset": "monthly_summary",
+  "format": "pdf",
+  "filters": { "period": "2026-01", "categories": [] }
+}
+```
+
+```sh
+# Interactive preview and explicit consent; return immediately after acceptance.
+savia report run --input report.json
+# Automation: keep preview, then optionally wait for a terminal report resource.
+savia report run --input report.json --yes --wait --output json
+# Deliberate replay attempt: preserve the recorded key and original inputs.
+savia report run --input report.json --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+Supply `--idempotency-key <uuid>` or let the CLI generate one UUID once. The
+same key appears in the flushed stderr preview and request. Method/path,
+workspace, key and escaped payload always preview before consent or POST, even
+with `--yes` or `--quiet`; protect captured stderr because it contains report
+filters. A TTY requires explicit `yes`. Refusal, EOF or Ctrl+C during confirmation
+sends no request and exits `130`. Noninteractive use without `--yes` exits `2`
+with no request. Preview failure cannot authorize creation. Config and
+credentials are unchanged.
+
+The response is a strict **ReportRun**, not a generic job or report rows.
+Required metadata: UUID `id`, `status` (`queued`, `processing`, `completed`,
+`failed`), `format` (`json`, `csv`, `pdf`), and calendar-valid `createdAt` with
+a timezone. Optional nullable metadata: UUID `definitionId`/`snapshotId`, string
+`preset` (not restricted to the request preset enum), URI `downloadUrl`, and
+date-time `expiresAt`. Extra response fields are rejected. Returned ID, format
+and other metadata need not equal request values. Generic valid JSON 2xx bodies
+remain accepted, including 200/201/202; empty 204 or malformed bodies fail.
+
+**Output:** JSON preserves the complete returned record, including original
+timestamps, offsets, fractional seconds, nulls and omissions. Quiet prints the
+returned report-run ID. Table/CSV show only `ID`, `STATUS`, `FORMAT`, `CREATED AT`,
+using the validated raw timestamp rather than financial or timezone formatting.
+Optional preset text and download links are not summary cells. A URI is
+structural metadata, not permission to forward credentials or retrieve content:
+the CLI never fetches a download link or saves a report file.
+
+**Waiting is opt-in:** the default prints the accepted resource immediately,
+without a GET. Queued, processing and completed resources exit `0`; failed
+resources are printed with a fixed failure diagnostic and exit `1`. With
+`--wait`, an already completed or failed resource still needs no GET. Otherwise,
+GETs target only `/v1/report-runs/{returnedId}` at the configured API origin,
+with authentication and workspace headers but no idempotency key or query.
+Polling starts after a one-second sleep and proceeds sequentially every second.
+Only queued/processing continue; completed/failed are terminal.
+
+The overall waiting deadline is **120 seconds after acceptance**, separate from
+the creation request's configured timeout (default 30 seconds). Each sleep and
+GET is bounded by the remaining waiting budget, and each GET also respects the
+configured request timeout. No request starts after cancellation or deadline.
+Any GET API, transport or schema error stops immediately: no transient retry,
+creation replay or compensating write occurs. Timeout exits `1`; HTTP failures
+retain the shared exit codes, including fixed authentication text for 401.
+
+Ctrl+C after acceptance cancels **local waiting only** (exit `130`), not the
+server report run. Waiting failure, timeout or cancellation prints the last
+validated resource and its accepted ID recovery diagnostic; it never claims
+that no write was sent or that the server job was cancelled. The server continues
+independently. Record the accepted ID and preview key for recovery. A deliberate
+retry must explicitly reuse the key and original payload/workspace/API; a new
+key is not a replay guarantee. The CLI does not promise backend exactly-once
+behavior, replay availability, or report eligibility, and local tests do not
+prove production integration.
+
+Report export/download commands and standalone forecast/scenario commands remain
+future work; a report preset named `forecast` does not implement those commands.
+
 ### Config
 
 `savia config` reads and writes `$XDG_CONFIG_HOME/savia/config.json`
@@ -338,7 +443,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -349,7 +454,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -393,7 +498,7 @@ when a `403` body names one, and maps to an exit code from this table
 | `8` | Conflict, stale precondition, or validation (`409`/`412`/`422`) |
 | `9` | Rate limited (`429`) |
 | `10` | Server error (`5xx`) |
-| `130` | Cancelled (`auth login`, or refusal/EOF/Ctrl+C during write confirmation) |
+| `130` | Cancelled (`auth login`, refusal/EOF/Ctrl+C during write confirmation, or local report waiting) |
 
 ### Workspaces
 
