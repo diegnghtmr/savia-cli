@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions and report runs are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, and export-job metadata creation are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -45,6 +45,7 @@ Usage:
   savia budget allocate <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <raw>] [--yes] [--output table|json|csv] [--quiet]
   savia fund contribute <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia report run --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
+  savia report export --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -74,8 +75,12 @@ Commands:
   budget allocate Write budget allocations after preview and consent.
   fund contribute Contribute to a fund after preview and consent.
   report run     Run a report after preview and consent.
+  report export  Create export job metadata after preview and consent.
 
 Report run options:
+  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
+
+Report export options:
   --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
 ```
 
@@ -330,8 +335,121 @@ key is not a replay guarantee. The CLI does not promise backend exactly-once
 behavior, replay availability, or report eligibility, and local tests do not
 prove production integration.
 
-Report export/download commands and standalone forecast/scenario commands remain
-future work; a report preset named `forecast` does not implement those commands.
+Report downloads and standalone forecast/scenario commands remain future work;
+a report preset named `forecast` does not implement those commands. Metadata-only
+export creation is described below.
+
+### Report export: create metadata, not files
+
+`savia report export --input <file>` sends one authenticated, workspace-scoped
+`POST /v1/export-jobs` and prints the returned **ExportJob metadata**. It does not
+retrieve, open or save export content. Select the workspace with `--workspace`
+or active workspace config. There are no positional IDs, inline format/resource/
+date filters, `--if-match`, download flags or output-file flags. No query or
+If-Match header is sent.
+
+**Authorization differs between creation and waiting:** POST requires
+`reports:write`; optional waiting GETs require `reports:read`. Default
+`savia auth login` requests read scopes only, not `reports:write`. Request the
+needed scopes explicitly through the existing login flow, for example:
+
+```sh
+savia auth login --scope reports:write --scope reports:read
+```
+
+The server owns authorization and export eligibility. The command does not
+locally reject a stored scope list, add scopes, log in, refresh credentials or
+grant privileges. `--yes` bypasses confirmation only; it never grants a scope.
+An API 403 retains exit `6`, including any required scope named by the server.
+
+Input must be a regular UTF-8 JSON object of at most **65,536 bytes**. Invalid
+UTF-8 is rejected. Required `format` is `csv`, `json_backup` or `xlsx`. Optional
+nonnullable `resource` is `all`, `transactions`, `accounts`, `budgets`, `debts`
+or `report`. Independent optional fields are nullable UUID `resourceId` and
+nullable calendar dates `from`/`to` (`YYYY-MM-DD`). Unknown top-level properties
+are rejected. No resource default, resourceId dependency, format/resource pairing,
+date ordering, minimum date, or business rule is inferred. Format alone is valid;
+null and omitted optionals remain distinct, and reversed valid dates are forwarded
+unchanged.
+
+Example `export.json`:
+
+```json
+{
+  "format": "json_backup",
+  "resource": "all",
+  "resourceId": null,
+  "from": null,
+  "to": null
+}
+```
+
+```sh
+# Interactive: preview, then explicitly confirm creation; return immediately.
+savia report export --input export.json
+# Automation: preview remains on stderr; optionally wait for terminal metadata.
+savia report export --input export.json --yes --wait --output json
+# Deliberate retry attempt: retain the recorded key and all original inputs.
+savia report export --input export.json --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+Supply `--idempotency-key <uuid>` or let the command generate one UUID once.
+Method/path, workspace, that same key and the complete escaped payload are flushed
+to stderr before consent or POST, including with `--yes`/`--quiet`. Protect
+captured previews. Explicit TTY `yes` is required without `--yes`; refusal, EOF
+or Ctrl+C during confirmation sends no request and exits `130`. Noninteractive
+use without `--yes` exits `2` with no request. Preview failure cannot authorize
+creation. Local config and credentials are not changed, and no automatic POST
+retry or compensating write occurs after timeout, drop or API failure.
+
+The strict response contains required UUID `id`, `status` (`queued`, `processing`,
+`completed`, `failed`), `format` (`csv`, `json_backup`, `xlsx`) and calendar-valid
+`createdAt` with a timezone. Optional nullable fields are URI `downloadUrl` and
+date-time `expiresAt`; no report-run fields, progress, rows or error payload are
+invented. A completed job need not have a download URL. Returned ID and format
+need not match the request. Generic valid JSON 2xx handling remains, including
+200/201/202; empty 204 and malformed successful bodies fail with exit `1`.
+
+JSON preserves the complete validated record, raw timestamps/offsets/fractions,
+nulls and omissions. Quiet prints the returned export ID. Table/CSV show only
+`ID`, `STATUS`, `FORMAT`, `CREATED AT`, retaining the raw timestamp without
+financial or timezone formatting. Link values may contain sensitive metadata:
+protect captured JSON. Structural URI validation accepts non-HTTP schemes but
+never authorizes fetching a link, forwarding credentials, opening a browser or
+saving a file. Even a completed job remains metadata-only output.
+
+**Default is immediate:** queued, processing and completed metadata exit `0`,
+without a GET. Failed metadata is still printed with a fixed diagnostic and exit
+`1`. With `--wait`, an initially completed/failed job also needs no GET. Otherwise,
+the first GET follows a one-second sleep, then polling is sequential every second
+at `/v1/export-jobs/{returnedId}` on the configured API origin, with auth/workspace
+headers and no key, query or body. Only queued/processing continue; completed/
+failed are terminal.
+
+The waiting deadline is **120 seconds after acceptance**, independent of the
+creation request timeout (default 30 seconds). Waiting sleeps and GETs are bounded
+by that deadline. GETs also retain the configured per-request timeout, or the
+transport's 30-second default when no override is set; cancellation signals prevent
+a fresh request timeout from extending the wait deadline. Any GET API, transport
+or schema error stops immediately, without transient retries or POST replay.
+
+Waiting failure, timeout or local Ctrl+C prints the last validated metadata and:
+
+```text
+Export job <accepted ID> was accepted; the server continues independently. No automatic retry.
+```
+
+Timeout exits `1`; local waiting cancellation exits `130`. API failures retain the
+shared exit mappings, including fixed authentication text for 401 (exit `3`).
+Cancellation stops local waiting only, not the server job; after acceptance the
+CLI never claims no write was sent. Retain the accepted ID and preview key for
+recovery. If deliberately retrying, explicitly reuse the original key and unchanged
+payload/workspace/API rather than silently choosing a new key. Backend atomicity,
+exactly-once behavior, replay availability/retention, authorization and production
+job readiness are not proven by these local CLI behaviors or tests.
+
+Download/file export behavior and standalone forecast/scenario commands remain
+future work.
 
 ### Config
 
@@ -443,7 +561,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -454,7 +572,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
@@ -498,7 +616,7 @@ when a `403` body names one, and maps to an exit code from this table
 | `8` | Conflict, stale precondition, or validation (`409`/`412`/`422`) |
 | `9` | Rate limited (`429`) |
 | `10` | Server error (`5xx`) |
-| `130` | Cancelled (`auth login`, refusal/EOF/Ctrl+C during write confirmation, or local report waiting) |
+| `130` | Cancelled (`auth login`, refusal/EOF/Ctrl+C during write confirmation, or local report/export waiting) |
 
 ### Workspaces
 
