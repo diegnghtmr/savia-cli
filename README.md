@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -43,6 +43,7 @@ Usage:
   savia transfer exchange --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia budget show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]
   savia budget allocate <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <raw>] [--yes] [--output table|json|csv] [--quiet]
+  savia fund contribute <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -70,6 +71,7 @@ Commands:
   transfer exchange Exchange currencies after preview and consent.
   budget show    Show a budget in the selected workspace.
   budget allocate Write budget allocations after preview and consent.
+  fund contribute Contribute to a fund after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -168,6 +170,63 @@ empty 204 and malformed success bodies fail with exit `1`. Missing, expired,
 or rejected credentials exit `3` (401 uses the fixed authentication message);
 403 exits `6`, 404 exits `7`, 409/412/422 exit `8`, 429 exits `9`, and server
 errors exit `10`. Other failures exit `1`, without retrying.
+
+### Fund contribute
+
+`savia fund contribute <uuid> --input <file>` sends one authenticated
+`POST /v1/funds/{fundId}/contributions`. The CLI token needs **both**
+`transactions:write` and `budgets:write`; authorization remains server-owned,
+without local scope grants or credential-scope eligibility checks. The workspace
+comes from `--workspace` or active workspace config. `--if-match` is not accepted
+and no If-Match header is sent. There is no lookup, automatic retry, or
+compensating write, including after a timeout or dropped connection.
+
+The input must be a regular file containing a UTF-8 JSON object of at most
+64 KiB (65,536 bytes); invalid UTF-8 is rejected. Exactly three fields are
+required: `accountId` (UUID), `amount` (Money), and `occurredAt` (a calendar-valid
+date-time with a timezone). The only optional field is `notes`, null or a string
+of at most 500 Unicode code points. Money contains exactly `amountMinor` (a
+signed integer string) and `currency` (three uppercase ASCII letters). Extra
+fields are rejected. Signed zero, huge amounts, leading zeros, timestamp offsets,
+and omitted or nullable notes are preserved without financial calculations,
+positivity rules, currency eligibility, or fund/account eligibility checks.
+
+For example, save this as `contribution.json`:
+
+```json
+{
+  "accountId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "amount": { "amountMinor": "-000125000", "currency": "COP" },
+  "occurredAt": "2024-02-29T23:45:01.123456-05:00",
+  "notes": null
+}
+```
+
+```sh
+savia fund contribute 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --input contribution.json --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef --yes --output json
+```
+
+Supply `--idempotency-key <uuid>` or let the command generate one UUID once.
+The command flushes an escaped POST/path, workspace, key, and payload preview
+to stderr before consent or a write, even with `--yes` or `--quiet`. A TTY
+requires explicit `yes`; refusal, EOF, or Ctrl+C cancels with exit `130` and
+no request. Noninteractive use requires `--yes` (otherwise exit `2` with no
+request). The preview and request use the same key. If you deliberately repeat
+an operation, retain and explicitly reuse its key rather than silently creating
+a new one; the CLI does not automatically resend or promise backend replay or
+atomicity behavior. Preview failure cannot authorize a write. Local config and
+credentials are not changed.
+
+The response is a bare, strict Transaction, not an envelope. Any valid Transaction
+type is accepted without enforcing request/response equality. JSON preserves the
+complete returned transaction; quiet prints its returned ID. Table and CSV use
+the existing transaction columns and localized Money formatting, preserve the
+returned timestamp, and escape display controls. Generic valid JSON 2xx responses
+are accepted, including 200 and 202; empty 204 or malformed success bodies exit
+`1`. Missing workspace exits `1`, invalid invocation/input exits `2`, missing,
+expired, or rejected credentials exit `3` (401 uses the fixed authentication
+message), and HTTP errors use the shared exit-code table below. No failure is
+automatically retried.
 
 ### Config
 
@@ -279,7 +338,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -290,7 +349,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void` and `savia transfer create/exchange`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a

@@ -204,6 +204,22 @@ export function isCreateTransactionRequest(value: unknown): value is Record<stri
   );
 }
 
+/** Contribution-only whole-value guards preserve the legacy transaction validators. */
+export function isCreateFundContributionRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !onlyKeys(value, ["accountId", "amount", "occurredAt", "notes"])) return false;
+  return (
+    isUuid(value.accountId) &&
+    value.accountId.length === 36 &&
+    isMoney(value.amount) &&
+    value.amount.currency.length === 3 &&
+    value.amount.amountMinor === value.amount.amountMinor.trim() &&
+    typeof value.occurredAt === "string" &&
+    value.occurredAt === value.occurredAt.trim() &&
+    isDateTime(value.occurredAt) &&
+    (!Object.hasOwn(value, "notes") || nullableText(value.notes, 500))
+  );
+}
+
 /** UpdateTransactionRequest is nonempty and cannot change the top-level type/account/amount. */
 export function isUpdateTransactionRequest(value: unknown): value is Record<string, unknown> {
   const uuid = (candidate: unknown): candidate is string => isUuid(candidate) && candidate.length === 36;

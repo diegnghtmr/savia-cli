@@ -266,6 +266,184 @@ test("put-json-keyed-workspace-scoped: fixed 401 error with exactly one arrival"
   }
 });
 
+test("post-json-keyed-workspace-scoped: one raw POST with protected headers and no If-Match", async () => {
+  assert.equal(typeof authenticated.postJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed POST helper");
+  const requests = [];
+  const api = await startFakeApi(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push({ method: req.method, path: req.url, body, headers: req.headers });
+    res.writeHead(201, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  try {
+    const key = "0c9e4f2a-1111-4b22-9c33-abcdefabcdef";
+    const payload = {
+      accountId: key,
+      amount: { amountMinor: "-000900719925474099312345678901", currency: "ZZZ" },
+      occurredAt: "2024-02-29T00:00:00.000001-05:30",
+      notes: null,
+    };
+    const headers = { "x-test": "kept" };
+    for (const name of ["authorization", "x-workspace-id", "idempotency-key", "if-match"])
+      for (const spelling of [
+        name,
+        name.toUpperCase(),
+        name.replace(/(^|-)([a-z])/g, (_, prefix, letter) => prefix + letter.toUpperCase()),
+        Array.from(name, (letter, index) => (index % 2 ? letter.toUpperCase() : letter)).join(""),
+      ])
+        headers[spelling] = "caller-protected-value";
+    const result = await authenticated.postJsonKeyedWorkspaceScoped(
+      new URL(api.baseUrl),
+      "/v1/funds/id/contributions",
+      "token",
+      "workspace",
+      key,
+      payload,
+      { headers },
+    );
+    assert.deepEqual(result, { ok: true });
+    assert.equal(requests.length, 1);
+    const request = requests[0];
+    assert.equal(request.method, "POST");
+    assert.equal(request.path, "/v1/funds/id/contributions");
+    assert.equal(request.body, JSON.stringify(payload));
+    // Boolean assertions keep authoritative values in memory, not failure diagnostics.
+    assert.ok(request.headers.authorization === "Bearer token");
+    assert.ok(request.headers["x-workspace-id"] === "workspace");
+    assert.ok(request.headers["idempotency-key"] === key);
+    assert.equal(request.headers["if-match"], undefined);
+    assert.equal(request.headers["content-type"], "application/json");
+    assert.equal(request.headers["x-test"], "kept");
+    assert.ok(!Object.values(request.headers).some((value) => String(value).includes("caller-protected-value")));
+  } finally {
+    await api.close();
+  }
+});
+
+for (const status of [200, 201, 202])
+  test(`post-json-keyed-workspace-scoped: inherited JSON success ${status}, one arrival`, async () => {
+    assert.equal(typeof authenticated.postJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed POST helper");
+    const arrivals = [];
+    const api = await startFakeApi((req, res) => {
+      arrivals.push(req.method);
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    try {
+      assert.deepEqual(
+        await authenticated.postJsonKeyedWorkspaceScoped(
+          new URL(api.baseUrl),
+          "/v1/funds/id/contributions",
+          "token",
+          "workspace",
+          "key",
+          { notes: null },
+        ),
+        { ok: true },
+      );
+      assert.deepEqual(arrivals, ["POST"]);
+    } finally {
+      await api.close();
+    }
+  });
+
+test("post-json-keyed-workspace-scoped: fixed 401 authentication error, one arrival without retry", async () => {
+  assert.equal(typeof authenticated.postJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed POST helper");
+  const arrivals = [];
+  const api = await startFakeApi((req, res) => {
+    arrivals.push(req.method);
+    res.writeHead(401, { "content-type": "application/problem+json" });
+    res.end(
+      JSON.stringify({
+        type: "about:blank",
+        title: "private-api-detail",
+        detail: "private-api-detail",
+        status: 401,
+        code: "unauthorized",
+        traceId: "test",
+      }),
+    );
+  });
+  try {
+    await assert.rejects(
+      authenticated.postJsonKeyedWorkspaceScoped(
+        new URL(api.baseUrl),
+        "/v1/funds/id/contributions",
+        "token",
+        "workspace",
+        "key",
+        { notes: null },
+      ),
+      (error) => {
+        assert.equal(error.name, "NotAuthenticatedError");
+        assert.equal(error.message, "not logged in or token expired — run 'savia auth login'.");
+        assert.ok(!error.message.includes("private-api-detail"));
+        assert.ok(!error.message.includes("Bearer token"));
+        return true;
+      },
+    );
+    assert.deepEqual(arrivals, ["POST"]);
+  } finally {
+    await api.close();
+  }
+});
+
+test("post-json-keyed-workspace-scoped: empty 204 remains an invalid JSON response without retry", async () => {
+  assert.equal(typeof authenticated.postJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed POST helper");
+  const arrivals = [];
+  const api = await startFakeApi((req, res) => {
+    arrivals.push(req.method);
+    res.writeHead(204, { "content-type": "application/json" });
+    res.end();
+  });
+  try {
+    await assert.rejects(
+      authenticated.postJsonKeyedWorkspaceScoped(
+        new URL(api.baseUrl),
+        "/v1/funds/id/contributions",
+        "token",
+        "workspace",
+        "key",
+        { notes: null },
+      ),
+      { name: "UnexpectedResponseError", status: 204 },
+    );
+    assert.deepEqual(arrivals, ["POST"]);
+  } finally {
+    await api.close();
+  }
+});
+
+for (const route of ["/v1/accounts/id/close", "/v1/transactions/id/void"])
+  for (const ifMatch of [undefined, 'W/"version-1"', "*"])
+    test(`post-json-workspace-scoped: legacy ${route} retains raw If-Match ${ifMatch}`, async () => {
+      const requests = [];
+      const api = await startFakeApi(async (req, res) => {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        requests.push({ method: req.method, path: req.url, body, headers: req.headers });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      try {
+        const payload = route.endsWith("void") ? { reason: "unchanged" } : {};
+        await authenticated.postJsonWorkspaceScoped(new URL(api.baseUrl), route, "token", "workspace", "key", payload, {
+          headers: ifMatch === undefined ? {} : { "if-match": ifMatch },
+        });
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].method, "POST");
+        assert.equal(requests[0].path, route);
+        assert.equal(requests[0].body, JSON.stringify(payload));
+        assert.equal(requests[0].headers["if-match"], ifMatch);
+        assert.ok(requests[0].headers.authorization === "Bearer token");
+        assert.ok(requests[0].headers["x-workspace-id"] === "workspace");
+        assert.ok(requests[0].headers["idempotency-key"] === "key");
+      } finally {
+        await api.close();
+      }
+    });
+
 test("resolve-workspace-id:the---workspace-flag-wins-over-config", () => {
   assert.equal(resolveWorkspaceId("flag-id", "config-id"), "flag-id");
 });

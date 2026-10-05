@@ -53,6 +53,36 @@ export async function postJsonWorkspaceScoped<T>(
   }
 }
 
+/** Keyed POST has authoritative auth/workspace/key headers and never sends If-Match. */
+export async function postJsonKeyedWorkspaceScoped<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  workspaceId: string,
+  idempotencyKey: string,
+  body: unknown,
+  options: RequestOptions = {},
+): Promise<T> {
+  const protectedHeaders = ["authorization", "x-workspace-id", "idempotency-key", "if-match"];
+  const headers = Object.fromEntries(
+    Object.entries(options.headers ?? {}).filter(([name]) => !protectedHeaders.includes(name.toLowerCase())),
+  );
+  try {
+    return await postJson<T>(baseUrl, path, body, {
+      ...options,
+      headers: {
+        ...headers,
+        authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        "idempotency-key": idempotencyKey,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
+}
+
 /** Metadata PATCH has no replay key; If-Match is an optional raw precondition. */
 export async function patchJsonWorkspaceScoped<T>(
   baseUrl: URL,
