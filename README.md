@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show is available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -41,6 +41,7 @@ Usage:
   savia transaction void <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]
   savia transfer create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia transfer exchange --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
+  savia budget show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -66,6 +67,7 @@ Commands:
   transaction void Void a transaction with a reason after preview and consent.
   transfer create Create a transfer after preview and consent.
   transfer exchange Exchange currencies after preview and consent.
+  budget show    Show a budget in the selected workspace.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -90,6 +92,27 @@ On failure it prints a single `Error: ...` line to stderr and exits non-zero.
 This covers a malformed API response, a network/timeout failure, and a
 `application/problem+json` error from the API (its `title`, `code`, and, when
 present, `detail` are shown).
+
+### Budget show
+
+`savia budget show <uuid>` makes one authenticated `GET /v1/budgets/{id}`
+with `X-Workspace-Id` from `--workspace` or the active workspace config. The
+CLI token needs `budgets:read`. An explicit budget UUID is required; there
+is no default/current-budget lookup, pagination, query, consent or write.
+The command makes one attempt, without automatic retries.
+
+`--output json` preserves the entire validated Budget, including all
+allocations, signed integer Money strings (even huge values and leading
+zeros), nullable or omitted rollover targets, and original calendar dates.
+`--quiet` takes precedence over the output format and prints the returned
+budget ID, not necessarily the requested ID. Table and CSV provide a
+singleton summary with ID, NAME, METHOD, PERIOD START, PERIOD END, CURRENCY,
+and VERSION columns; allocation details are available in raw JSON only.
+Summary names escape terminal controls and CSV fields use the existing
+quoting rules. No derived utilization, projection, totals, period-order,
+positivity or currency-matching business rules are calculated locally.
+ETag is not displayed. Budget allocation and fund contribution commands
+are not included in this read-only command.
 
 ### Config
 
@@ -201,7 +224,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
