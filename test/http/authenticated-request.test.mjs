@@ -182,6 +182,90 @@ test("patch-json-workspace-scoped: account metadata remains keyless with absent 
   }
 });
 
+for (const ifMatch of [undefined, 'W/"version-1"']) {
+  for (const payload of [{ allocations: [] }, { allocations: [{ categoryId: "id" }, { categoryId: "id" }] }]) {
+    test(`put-json-keyed-workspace-scoped: authoritative headers, raw body ${JSON.stringify(payload)} / ${ifMatch}`, async () => {
+      assert.equal(typeof authenticated.putJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed PUT helper");
+      const requests = [];
+      const api = await startFakeApi(async (req, res) => {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        requests.push({ method: req.method, path: req.url, headers: req.headers, body });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      try {
+        const key = "0c9e4f2a-1111-4b22-9c33-abcdefabcdef";
+        const result = await authenticated.putJsonKeyedWorkspaceScoped(
+          new URL(api.baseUrl),
+          "/v1/budgets/id/allocations",
+          "token",
+          "workspace",
+          key,
+          payload,
+          ifMatch,
+          {
+            headers: {
+              authorization: "wrong",
+              Authorization: "wrong",
+              AUTHORIZATION: "wrong",
+              "x-workspace-id": "wrong",
+              "X-Workspace-Id": "wrong",
+              "X-WORKSPACE-ID": "wrong",
+              "idempotency-key": "wrong",
+              "Idempotency-Key": "wrong",
+              "IDEMPOTENCY-KEY": "wrong",
+              "if-match": "wrong",
+              "If-Match": "wrong",
+              "IF-MATCH": "wrong",
+              "x-test": "kept",
+            },
+          },
+        );
+        assert.deepEqual(result, { ok: true });
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].method, "PUT");
+        assert.equal(requests[0].path, "/v1/budgets/id/allocations");
+        assert.equal(requests[0].body, JSON.stringify(payload));
+        assert.equal(requests[0].headers.authorization, "Bearer token");
+        assert.equal(requests[0].headers["x-workspace-id"], "workspace");
+        assert.equal(requests[0].headers["idempotency-key"], key);
+        assert.equal(requests[0].headers["if-match"], ifMatch);
+        assert.equal(requests[0].headers["x-test"], "kept");
+      } finally {
+        await api.close();
+      }
+    });
+  }
+}
+test("put-json-keyed-workspace-scoped: fixed 401 error with exactly one arrival", async () => {
+  assert.equal(typeof authenticated.putJsonKeyedWorkspaceScoped, "function", "missing explicitly keyed PUT helper");
+  const requests = [];
+  const api = await startFakeApi((req, res) => {
+    requests.push(req.method);
+    res.writeHead(401, { "content-type": "application/problem+json" });
+    res.end(
+      JSON.stringify({ type: "about:blank", title: "Rejected", status: 401, code: "unauthorized", traceId: "test" }),
+    );
+  });
+  try {
+    await assert.rejects(
+      authenticated.putJsonKeyedWorkspaceScoped(
+        new URL(api.baseUrl),
+        "/v1/budgets/id/allocations",
+        "token",
+        "workspace",
+        "0c9e4f2a-1111-4b22-9c33-abcdefabcdef",
+        { allocations: [] },
+      ),
+      { name: "NotAuthenticatedError" },
+    );
+    assert.deepEqual(requests, ["PUT"]);
+  } finally {
+    await api.close();
+  }
+});
+
 test("resolve-workspace-id:the---workspace-flag-wins-over-config", () => {
   assert.equal(resolveWorkspaceId("flag-id", "config-id"), "flag-id");
 });

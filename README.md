@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show is available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -42,6 +42,7 @@ Usage:
   savia transfer create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia transfer exchange --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia budget show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]
+  savia budget allocate <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <raw>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -68,6 +69,7 @@ Commands:
   transfer create Create a transfer after preview and consent.
   transfer exchange Exchange currencies after preview and consent.
   budget show    Show a budget in the selected workspace.
+  budget allocate Write budget allocations after preview and consent.
 ```
 
 `savia --version` prints `savia 0.1.0`.
@@ -113,6 +115,59 @@ quoting rules. No derived utilization, projection, totals, period-order,
 positivity or currency-matching business rules are calculated locally.
 ETag is not displayed. Budget allocation and fund contribution commands
 are not included in this read-only command.
+
+### Budget allocate
+
+`savia budget allocate <uuid> --input <file>` sends exactly one authenticated
+`PUT /v1/budgets/{id}/allocations`. The token needs `budgets:write` and the
+workspace comes from `--workspace` or active workspace config. There is no
+lookup GET, automatic retry, or compensating write.
+
+The input must be a regular file containing a fatal-UTF-8-decoded JSON object,
+at most 64 KiB (65,536 bytes). Its only root field is the required `allocations`
+array, which may be empty. Each entry requires `categoryId` (UUID), `planned`
+(Money), and `rolloverPolicy` (`none`, `surplus`, `deficit`, `both`, `to_savings`,
+`to_fund`, or `to_category`). The only optional entry field is
+`rolloverTargetId`, a UUID or null. Money has exactly `amountMinor` (a signed
+integer string) and `currency` (three uppercase ASCII letters). Extra fields
+at any level are rejected. Huge values, negative amounts, leading zeros,
+different currencies, and repeated categories are preserved without sums,
+normalization, eligibility checks, target-policy rules, or reordering. The
+server owns business semantics; the CLI does not infer merge or deletion rules.
+
+```json
+{
+  "allocations": [
+    {
+      "categoryId": "4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+      "planned": { "amountMinor": "-000125000", "currency": "COP" },
+      "rolloverPolicy": "to_category",
+      "rolloverTargetId": null
+    }
+  ]
+}
+```
+
+Supply `--idempotency-key <uuid>` or let the command generate one UUID once.
+The same key appears in the preview and request. Optional `--if-match <raw>`
+is passed unchanged (including quotes); it must be a nonblank transportable
+HTTP field value, without imposing ETag grammar. `budget show` does not accept
+this write-only flag.
+
+Before consent or network writes, the command flushes an escaped PUT/path,
+workspace, key, and complete raw payload preview to stderr, even with `--yes`
+or `--quiet`. A TTY requires explicit `yes`; refusal, EOF, or Ctrl+C cancels
+with exit `130` and no request. Noninteractive use requires `--yes` (otherwise
+exit `2` with no request). Preview failure cannot authorize a write.
+
+The response must satisfy the existing strict Budget contract. JSON preserves
+the complete returned singleton, quiet prints its returned ID, and table/CSV
+use the same summary columns as `budget show`. No request/response equality
+or financial calculations are imposed. Generic JSON 2xx responses are accepted;
+empty 204 and malformed success bodies fail with exit `1`. Missing, expired,
+or rejected credentials exit `3` (401 uses the fixed authentication message);
+403 exits `6`, 404 exits `7`, 409/412/422 exit `8`, 429 exits `9`, and server
+errors exit `10`. Other failures exit `1`, without retrying.
 
 ### Config
 
@@ -224,7 +279,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it

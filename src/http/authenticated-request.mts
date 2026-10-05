@@ -1,4 +1,4 @@
-import { getJsonWithAuth, patchJson, postJson, type RequestOptions } from "./client.mjs";
+import { getJsonWithAuth, patchJson, postJson, putJson, type RequestOptions } from "./client.mjs";
 import { ApiProblemError, NotAuthenticatedError } from "./errors.mjs";
 
 /**
@@ -97,6 +97,38 @@ export async function patchJsonKeyedWorkspaceScoped<T>(
   );
   try {
     return await patchJson<T>(baseUrl, path, body, {
+      ...options,
+      headers: {
+        ...headers,
+        authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        "idempotency-key": idempotencyKey,
+        ...(ifMatch === undefined ? {} : { "if-match": ifMatch }),
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
+}
+
+/** Financial PUT requires a positional replay key and authoritative protected headers. */
+export async function putJsonKeyedWorkspaceScoped<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  workspaceId: string,
+  idempotencyKey: string,
+  body: unknown,
+  ifMatch?: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const protectedHeaders = ["authorization", "x-workspace-id", "idempotency-key", "if-match"];
+  const headers = Object.fromEntries(
+    Object.entries(options.headers ?? {}).filter(([name]) => !protectedHeaders.includes(name.toLowerCase())),
+  );
+  try {
+    return await putJson<T>(baseUrl, path, body, {
       ...options,
       headers: {
         ...headers,

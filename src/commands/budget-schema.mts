@@ -46,6 +46,26 @@ function money(value: unknown): value is Money {
     currency(value.currency)
   );
 }
+/** Strict request structure only; the server owns allocation and rollover policy. */
+export function isUpsertBudgetAllocationsRequest(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    onlyKeys(value, ["allocations"]) &&
+    Array.isArray(value.allocations) &&
+    value.allocations.every(
+      (entry) =>
+        isRecord(entry) &&
+        onlyKeys(entry, ["categoryId", "planned", "rolloverPolicy", "rolloverTargetId"]) &&
+        isBudgetUuid(entry.categoryId) &&
+        money(entry.planned) &&
+        typeof entry.rolloverPolicy === "string" &&
+        ["none", "surplus", "deficit", "both", "to_savings", "to_fund", "to_category"].includes(entry.rolloverPolicy) &&
+        (!Object.hasOwn(entry, "rolloverTargetId") ||
+          entry.rolloverTargetId === null ||
+          isBudgetUuid(entry.rolloverTargetId)),
+    )
+  );
+}
 function allocation(value: unknown): value is BudgetAllocation {
   return (
     isRecord(value) &&

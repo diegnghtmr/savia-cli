@@ -104,6 +104,67 @@ test("consent: bodyless preview failure invokes zero write callbacks", async () 
   assert.equal(writes, 0);
 });
 
+const putPreview = {
+  method: "PUT",
+  path: "/v1/budgets/id/allocations",
+  workspaceId: "workspace",
+  idempotencyKey: "key",
+  payload: { allocations: [] },
+};
+for (const outcome of ["yes", "no", "EOF", "SIGINT"]) {
+  test(`consent: keyed PUT ${outcome} writes only after explicit consent`, async () => {
+    const streams = io();
+    let writes = 0;
+    const action = confirmSensitiveWrite(putPreview, false, streams).then(() => {
+      writes++;
+    });
+    setImmediate(() => {
+      if (outcome === "SIGINT") process.emit("SIGINT");
+      else streams.input.end(outcome === "EOF" ? "" : `${outcome}\n`);
+    });
+    if (outcome === "yes") await action;
+    else await assert.rejects(action, WriteCancelledError);
+    assert.equal(writes, outcome === "yes" ? 1 : 0);
+    assert.ok(streams.text().indexOf("Payload:") < streams.text().indexOf("Type yes or no"));
+    assert.match(streams.text(), /^PUT \/v1\/budgets\/id\/allocations\nWorkspace: workspace\nIdempotency-Key: key\n/);
+  });
+}
+test("consent: keyed PUT waits for preview flush even with yes", async () => {
+  const streams = io(false);
+  let flush,
+    writes = 0;
+  const output = new Writable({
+    write(_chunk, _encoding, callback) {
+      flush = callback;
+    },
+  });
+  const action = confirmSensitiveWrite(putPreview, true, { ...streams, output }).then(() => {
+    writes++;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(writes, 0);
+  flush();
+  await action;
+  assert.equal(writes, 1);
+});
+test("consent: keyed PUT failed preview sends nothing", async () => {
+  const streams = io(false);
+  let writes = 0;
+  const output = new Writable({
+    write(_chunk, _encoding, callback) {
+      callback(new Error("preview failed"));
+    },
+  });
+  output.on("error", () => {});
+  await assert.rejects(
+    confirmSensitiveWrite(putPreview, true, { ...streams, output }).then(() => {
+      writes++;
+    }),
+    /preview failed/,
+  );
+  assert.equal(writes, 0);
+});
+
 function io(isTTY = true) {
   const input = new PassThrough();
   let text = "";

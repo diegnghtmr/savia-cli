@@ -87,7 +87,7 @@ function requestSignal(timeoutMs: number, callerSignal: AbortSignal | undefined)
 async function sendRequest(
   baseUrl: URL,
   path: string,
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "PUT",
   options: RequestOptions & { body?: unknown },
 ): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -170,6 +170,12 @@ export async function patchJson<T>(
   options: RequestOptions = {},
 ): Promise<T> {
   const response = await sendRequest(baseUrl, path, "PATCH", { ...options, body });
+  return parseJsonResponse<T>(response);
+}
+
+/** One JSON PUT; mirror PATCH response/timeout policy and never retry a mutation. */
+export async function putJson<T>(baseUrl: URL, path: string, body: unknown, options: RequestOptions = {}): Promise<T> {
+  const response = await sendRequest(baseUrl, path, "PUT", { ...options, body });
   return parseJsonResponse<T>(response);
 }
 
