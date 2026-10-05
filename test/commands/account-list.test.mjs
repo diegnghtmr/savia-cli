@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,191 @@ const ACCOUNT = {
 const SECOND = { ...ACCOUNT, id: OVERRIDE, name: "Savings", type: "savings" };
 const terminal = (items = [ACCOUNT]) => ({ items, pageInfo: { hasNextPage: false } });
 
+test("fixture diagnostic redacts synthetic extra arrivals without weakening counts", async () => {
+  const secret = "private-fixture-secret";
+  let original;
+  await assert.rejects(
+    fixture(async ({ apiUrl, requests }) => {
+      for (let i = 0; i < 10; i++)
+        await fetch(`${apiUrl}/?token=${secret}`, {
+          method: "POST",
+          body: secret,
+          headers: {
+            authorization: secret,
+            "x-workspace-id": secret,
+            "idempotency-key": secret,
+            "if-match": secret,
+            "user-agent": `private-agent-${secret}`,
+            cookie: secret,
+          },
+        });
+      try {
+        assert.equal(requests.length, 0);
+      } catch (error) {
+        original = error;
+        throw error;
+      }
+    }),
+    (error) => {
+      assert.equal(error, original);
+      const evidence = error.message.split("\nFixture diagnostics: ")[1];
+      assert.ok(evidence);
+      const parsed = JSON.parse(evidence);
+      assert.equal(parsed.totalArrivals, 10);
+      assert.equal(parsed.arrivals.length, 8);
+      assert.equal(parsed.arrivals[0].method, "POST");
+      assert.equal(parsed.arrivals[0].path, "/");
+      assert.equal(parsed.arrivals[0].status, 200);
+      assert.equal(parsed.arrivals[0].bodyBytes, Buffer.byteLength(secret));
+      assert.equal(parsed.arrivals[0].headers.authorization, true);
+      assert.equal(parsed.arrivals[0].headers["if-match"], true);
+      assert.doesNotMatch(evidence, /private-fixture-secret|private-agent|cookie|token=/);
+      assert.equal(parsed.requestCount, 10);
+      assert.equal(parsed.arrivals[0].userAgent, "[redacted]");
+      const diagnostic = fixtureDiagnostics();
+      const event = diagnostic.arrival(
+        {
+          method: `bad-${secret}`,
+          url: `/private-${secret}\n?secret=${secret}`,
+          headers: { "user-agent": `bad\n${secret}` },
+        },
+        { once() {} },
+      );
+      event.status = 404;
+      for (let i = 0; i < 10; i++) diagnostic.result({ status: 3, stdout: secret, stderr: secret });
+      diagnostic.attach(error, 0);
+      const summary = JSON.parse(error.message.split("\nFixture diagnostics: ").at(-1));
+      assert.equal(summary.totalCliResults, 10);
+      assert.equal(summary.cli.length, 8);
+      assert.deepEqual(summary.cli[0], {
+        exit: 3,
+        stdoutBytes: Buffer.byteLength(secret),
+        stderrBytes: Buffer.byteLength(secret),
+      });
+      assert.equal(summary.arrivals[0].method, "[redacted]");
+      assert.equal(summary.arrivals[0].path, "[redacted]");
+      assert.equal(summary.arrivals[0].userAgent, "[redacted]");
+      assert.doesNotMatch(JSON.stringify(summary), /private-fixture-secret|bad|secret=/);
+      return true;
+    },
+  );
+});
+
+test("fixture diagnostic is visible and redacted in actual default Node test reporter", () => {
+  const dir = mkdtempSync(join(tmpdir(), "savia-diagnostic-reporter-"));
+  try {
+    for (const name of ["account-list", "transfer-create", "transfer-exchange"]) {
+      const source = readFileSync(new URL(`./${name}.test.mjs`, import.meta.url), "utf8");
+      const helper = source.match(/function fixtureDiagnostics\(\) \{[\s\S]*?\n\}/)?.[0];
+      assert.ok(helper);
+      const path = join(dir, "reporter.test.mjs");
+      writeFileSync(
+        path,
+        `import assert from "node:assert/strict";
+import test from "node:test";
+${helper}
+test("controlled diagnostic failure", () => {
+  const diagnostic = fixtureDiagnostics();
+  const secret = "private-reporter-secret";
+  for (let i = 0; i < 10; i++) {
+    const event = diagnostic.arrival({ method: i === 1 ? secret : "POST", url: i === 1 ? "/" + secret : "/?token=" + secret,
+      headers: { authorization: secret, "x-workspace-id": secret, "idempotency-key": secret,
+        "if-match": secret, "content-type": secret, "content-length": "23", "user-agent": secret, cookie: secret } },
+      { once(_name, callback) { callback(); }, statusCode: 201 });
+    event.bodyBytes = Buffer.byteLength(secret);
+    diagnostic.result({ status: 3, stdout: secret, stderr: secret });
+  }
+  try { assert.equal(10, 1); } catch (error) {
+    const original = error, message = error.message, stack = error.stack;
+    diagnostic.attach(error, 10);
+    assert.equal(error, original);
+    assert.ok(error.message.startsWith(message));
+    assert.ok(error.stack.startsWith(stack));
+    assert.equal(error.actual, 10); assert.equal(error.expected, 1); assert.equal(error.operator, "strictEqual");
+    throw error;
+  }
+});`,
+        { mode: 0o600 },
+      );
+      const child = spawnSync(process.execPath, ["--test", path], {
+        encoding: "utf8",
+        timeout: 10000,
+        env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "NODE_TEST_CONTEXT")),
+      });
+      assert.equal(child.status, 1);
+      const output = child.stdout + child.stderr;
+      assert.match(output, /Fixture diagnostics:/, name);
+      assert.match(output, /"totalArrivals":10/);
+      assert.match(output, /"requestCount":10/);
+      assert.match(output, /"totalCliResults":10/);
+      assert.match(output, /"authorization":true/);
+      assert.match(output, /"status":201/);
+      assert.match(output, /"stdoutBytes":23/);
+      const evidence = JSON.parse(output.match(/Fixture diagnostics: (\{[^\n]+\})/)[1]);
+      assert.equal(evidence.arrivals.length, 8);
+      assert.equal(evidence.cli.length, 8);
+      assert.equal(evidence.arrivals[1].method, "[redacted]");
+      assert.equal(evidence.arrivals[1].path, "[redacted]");
+      assert.doesNotMatch(output, /private-reporter-secret|cookie|token=/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Only allow known routes/agents into evidence; unknown values may themselves contain secrets.
+function fixtureDiagnostics() {
+  const arrivals = [],
+    cli = [];
+  let totalArrivals = 0,
+    totalCliResults = 0;
+  return {
+    arrival(req, res) {
+      totalArrivals++;
+      const path = (req.url ?? "").split("?")[0];
+      const ua = req.headers["user-agent"] ?? "";
+      const event = {
+        method: /^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$/.test(req.method ?? "") ? req.method : "[redacted]",
+        path: ["/", "/v1/accounts", "/v1/transfers", "/v1/currency-exchanges"].includes(path) ? path : "[redacted]",
+        userAgent: /^(Go-http-client\/1\.1|node|undici)$/.test(ua) ? ua : "[redacted]",
+        bodyBytes: /^\d{1,9}$/.test(req.headers["content-length"] ?? "") ? Number(req.headers["content-length"]) : null,
+        bodyBytesSource: "declared-content-length",
+        status: null,
+        headers: Object.fromEntries(
+          ["authorization", "x-workspace-id", "idempotency-key", "if-match", "content-type"].map((name) => [
+            name,
+            req.headers[name] !== undefined,
+          ]),
+        ),
+      };
+      if (arrivals.length < 8) arrivals.push(event);
+      res.once("finish", () => {
+        event.status = res.statusCode;
+      });
+      return event;
+    },
+    result(result) {
+      totalCliResults++;
+      if (cli.length < 8)
+        cli.push({
+          exit: result.status,
+          stdoutBytes: Buffer.byteLength(result.stdout ?? ""),
+          stderrBytes: Buffer.byteLength(result.stderr ?? ""),
+        });
+      return result;
+    },
+    attach(error, requestCount) {
+      if (error instanceof assert.AssertionError) {
+        // Node's reporter renders the cached assertion stack, not a changed message alone.
+        const stack = error.stack;
+        const evidence = `\nFixture diagnostics: ${JSON.stringify({ totalArrivals, requestCount, arrivals, totalCliResults, cli })}`;
+        error.message += evidence;
+        error.stack = stack + evidence;
+      }
+    },
+  };
+}
+
 // Local handler keeps this slice independent of the shared fake API surfaces.
 async function fixture(
   fn,
@@ -31,7 +217,9 @@ async function fixture(
   const dir = mkdtempSync(join(tmpdir(), "savia-account-list-"));
   const requests = [];
   const rootProbes = [];
+  const diagnostics = fixtureDiagnostics();
   const api = await startFakeApi((req, res) => {
+    diagnostics.arrival(req, res);
     // Observed local Go probes are not CLI pages. Keep this exclusion opt-in,
     // unauthenticated, GET-only and exact-path; never exclude a mutation.
     if (
@@ -73,8 +261,11 @@ async function fixture(
         SAVIA_TOKEN: undefined,
         NODE_OPTIONS: `--import=${new URL("../network-sentinel.mjs", import.meta.url)}`,
         ...env,
-      });
+      }).then(diagnostics.result);
     await fn({ run, requests, rootProbes, dir, apiUrl: api.baseUrl });
+  } catch (error) {
+    diagnostics.attach(error, requests.length);
+    throw error;
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });

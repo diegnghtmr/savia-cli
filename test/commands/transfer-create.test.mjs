@@ -37,17 +37,144 @@ const TRANSFER = {
 };
 const SENTINEL = `--import=${new URL("../network-sentinel.mjs", import.meta.url)}`;
 
+test("fixture diagnostic redacts synthetic extra arrivals without weakening counts", async () => {
+  const secret = "private-fixture-secret";
+  let original;
+  await assert.rejects(
+    fixture(async ({ apiUrl, requests }) => {
+      for (let i = 0; i < 10; i++)
+        await fetch(`${apiUrl}/?token=${secret}`, {
+          method: "POST",
+          body: secret,
+          headers: {
+            authorization: secret,
+            "x-workspace-id": secret,
+            "idempotency-key": secret,
+            "if-match": secret,
+            "user-agent": `private-agent-${secret}`,
+            cookie: secret,
+          },
+        });
+      try {
+        assert.equal(requests.length, 0);
+      } catch (error) {
+        original = error;
+        throw error;
+      }
+    }),
+    (error) => {
+      assert.equal(error, original);
+      const evidence = error.message.split("\nFixture diagnostics: ")[1];
+      assert.ok(evidence);
+      const parsed = JSON.parse(evidence);
+      assert.equal(parsed.totalArrivals, 10);
+      assert.equal(parsed.arrivals.length, 8);
+      assert.equal(parsed.arrivals[0].method, "POST");
+      assert.equal(parsed.arrivals[0].path, "/");
+      assert.equal(parsed.arrivals[0].status, 201);
+      assert.equal(parsed.arrivals[0].bodyBytes, Buffer.byteLength(secret));
+      assert.equal(parsed.arrivals[0].headers.authorization, true);
+      assert.equal(parsed.arrivals[0].headers["if-match"], true);
+      assert.doesNotMatch(evidence, /private-fixture-secret|private-agent|cookie|token=/);
+      assert.equal(parsed.requestCount, 10);
+      assert.equal(parsed.arrivals[0].userAgent, "[redacted]");
+      const diagnostic = fixtureDiagnostics();
+      const event = diagnostic.arrival(
+        {
+          method: `bad-${secret}`,
+          url: `/private-${secret}\n?secret=${secret}`,
+          headers: { "user-agent": `bad\n${secret}` },
+        },
+        { once() {} },
+      );
+      event.status = 404;
+      for (let i = 0; i < 10; i++) diagnostic.result({ status: 3, stdout: secret, stderr: secret });
+      diagnostic.attach(error, 0);
+      const summary = JSON.parse(error.message.split("\nFixture diagnostics: ").at(-1));
+      assert.equal(summary.totalCliResults, 10);
+      assert.equal(summary.cli.length, 8);
+      assert.deepEqual(summary.cli[0], {
+        exit: 3,
+        stdoutBytes: Buffer.byteLength(secret),
+        stderrBytes: Buffer.byteLength(secret),
+      });
+      assert.equal(summary.arrivals[0].method, "[redacted]");
+      assert.equal(summary.arrivals[0].path, "[redacted]");
+      assert.equal(summary.arrivals[0].userAgent, "[redacted]");
+      assert.doesNotMatch(JSON.stringify(summary), /private-fixture-secret|bad|secret=/);
+      return true;
+    },
+  );
+});
+
+// Only allow known routes/agents into evidence; unknown values may themselves contain secrets.
+function fixtureDiagnostics() {
+  const arrivals = [],
+    cli = [];
+  let totalArrivals = 0,
+    totalCliResults = 0;
+  return {
+    arrival(req, res) {
+      totalArrivals++;
+      const path = (req.url ?? "").split("?")[0];
+      const ua = req.headers["user-agent"] ?? "";
+      const event = {
+        method: /^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$/.test(req.method ?? "") ? req.method : "[redacted]",
+        path: ["/", "/v1/accounts", "/v1/transfers", "/v1/currency-exchanges"].includes(path) ? path : "[redacted]",
+        userAgent: /^(Go-http-client\/1\.1|node|undici)$/.test(ua) ? ua : "[redacted]",
+        bodyBytes: 0,
+        status: null,
+        headers: Object.fromEntries(
+          ["authorization", "x-workspace-id", "idempotency-key", "if-match", "content-type"].map((name) => [
+            name,
+            req.headers[name] !== undefined,
+          ]),
+        ),
+      };
+      if (arrivals.length < 8) arrivals.push(event);
+      res.once("finish", () => {
+        event.status = res.statusCode;
+      });
+      return event;
+    },
+    result(result) {
+      totalCliResults++;
+      if (cli.length < 8)
+        cli.push({
+          exit: result.status,
+          stdoutBytes: Buffer.byteLength(result.stdout ?? ""),
+          stderrBytes: Buffer.byteLength(result.stderr ?? ""),
+        });
+      return result;
+    },
+    attach(error, requestCount) {
+      if (error instanceof assert.AssertionError) {
+        // Node's reporter renders the cached assertion stack, not a changed message alone.
+        const stack = error.stack;
+        const evidence = `\nFixture diagnostics: ${JSON.stringify({ totalArrivals, requestCount, arrivals, totalCliResults, cli })}`;
+        error.message += evidence;
+        error.stack = stack + evidence;
+      }
+    },
+  };
+}
+
 async function fixture(
   fn,
   { input = INPUT, raw, config = { workspace_id: WORKSPACE }, credential = "valid", reply } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "savia-transfer-create-"));
   const requests = [];
+  const diagnostics = fixtureDiagnostics();
   const stderrPath = join(dir, "preview.log");
   let fileBacked = false;
   const api = await startFakeApi(async (req, res) => {
+    const event = diagnostics.arrival(req, res);
     let body = "";
-    for await (const chunk of req) body += chunk;
+    for await (const chunk of req) {
+      event.bodyBytes += Buffer.byteLength(chunk);
+      body += chunk;
+    }
     // Retain every arrival; no new root-probe exclusion without fixture-specific evidence.
     requests.push({
       method: req.method,
@@ -86,8 +213,9 @@ async function fixture(
       LC_ALL: "en_US.UTF-8",
     };
     const argsFor = (args) => ["transfer", "create", "--input", path, ...args];
-    const run = (args = [], overrides = {}) => runCliAsync(argsFor(args), { ...env, ...overrides });
-    const invoke = (args) => runCliAsync(["transfer", "create", ...args], env);
+    const run = (args = [], overrides = {}) =>
+      runCliAsync(argsFor(args), { ...env, ...overrides }).then(diagnostics.result);
+    const invoke = (args) => runCliAsync(["transfer", "create", ...args], env).then(diagnostics.result);
     const recorded = async (args) => {
       const fd = openSync(stderrPath, "w", 0o600);
       fileBacked = true;
@@ -106,7 +234,9 @@ async function fixture(
             stdout += chunk;
           });
           child.once("error", reject);
-          child.once("close", (status) => resolve({ status, stdout, stderr: readFileSync(stderrPath, "utf8") }));
+          child.once("close", (status) =>
+            resolve(diagnostics.result({ status, stdout, stderr: readFileSync(stderrPath, "utf8") })),
+          );
         });
       } finally {
         fileBacked = false;
@@ -114,6 +244,9 @@ async function fixture(
       }
     };
     await fn({ run, invoke, recorded, requests, path, dir, apiUrl: api.baseUrl });
+  } catch (error) {
+    diagnostics.attach(error, requests.length);
+    throw error;
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });

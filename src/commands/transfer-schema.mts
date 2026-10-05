@@ -81,6 +81,37 @@ export function isCreateTransferRequest(value: unknown): value is Record<string,
   );
 }
 
+/** Exchange supplies both amounts and an executed rate; request referenceRate is not nullable. */
+export function isCreateCurrencyExchangeRequest(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    onlyKeys(value, [
+      "sourceAccountId",
+      "destinationAccountId",
+      "sourceAmount",
+      "destinationAmount",
+      "executedRate",
+      "occurredAt",
+      "referenceRate",
+      "fee",
+      "description",
+    ]) &&
+    uuid(value.sourceAccountId) &&
+    uuid(value.destinationAccountId) &&
+    money(value.sourceAmount) &&
+    money(value.destinationAmount) &&
+    dateTime(value.occurredAt) &&
+    typeof value.executedRate === "string" &&
+    nullableRate(value.executedRate) &&
+    (!Object.hasOwn(value, "referenceRate") ||
+      (typeof value.referenceRate === "string" && nullableRate(value.referenceRate))) &&
+    (!Object.hasOwn(value, "fee") || money(value.fee)) &&
+    (!Object.hasOwn(value, "description") ||
+      value.description === null ||
+      (typeof value.description === "string" && [...value.description].length <= 500))
+  );
+}
+
 /** Shared Transfer response contract, independent of create's request values or operation status. */
 export function isTransfer(value: unknown): value is Transfer {
   return (
