@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, and balance-forecast Job metadata are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -47,6 +47,7 @@ Usage:
   savia report run --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
   savia report export --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
   savia forecast balance --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
+  savia scenario run <scenarioId> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -78,6 +79,7 @@ Commands:
   report run     Run a report after preview and consent.
   report export  Create export job metadata after preview and consent.
   forecast balance Create forecast job metadata after preview and consent.
+  scenario run   Run a scenario after preview and consent.
 
 Report run options:
   --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
@@ -340,7 +342,7 @@ key is not a replay guarantee. The CLI does not promise backend exactly-once
 behavior, replay availability, or report eligibility, and local tests do not
 prove production integration.
 
-Report downloads and scenario commands remain future work; a report preset named
+Report downloads remain future work; a report preset named
 `forecast` is distinct from the metadata-only `forecast balance` command described
 below. Metadata-only export creation is described next.
 
@@ -453,8 +455,7 @@ payload/workspace/API rather than silently choosing a new key. Backend atomicity
 exactly-once behavior, replay availability/retention, authorization and production
 job readiness are not proven by these local CLI behaviors or tests.
 
-Download/file export behavior, Forecast result retrieval and scenario commands
-remain future work.
+Download/file export behavior and Forecast result retrieval remain future work.
 
 ### Forecast balance: Job metadata only
 
@@ -576,7 +577,74 @@ server job. Retain the accepted ID and preview key for recovery. Deliberate repe
 must explicitly reuse the original key and unchanged payload/workspace/API.
 Backend authorization, job lifecycle/readiness, atomicity, exactly-once execution,
 replay availability and production integration remain unproven by local CLI tests.
-Forecast result/series retrieval, scenario execution and downloads remain deferred.
+Forecast result/series retrieval and downloads remain deferred.
+
+### Scenario run: synchronous, bodyless result
+
+`savia scenario run <scenarioId>` sends one authenticated, keyed, workspace-scoped
+`POST /v1/scenarios/{scenarioId}/runs` and prints the synchronous **ScenarioRun**
+result. Supply exactly one whole UUID scenario ID. The workspace comes from
+`--workspace <uuid>` or active workspace config. The token needs `reports:read`,
+which default `savia auth login` already requests. Authorization remains
+server-owned: the command does not gate on stored scopes, grant scopes, refresh
+credentials, or change local config or credentials.
+
+```sh
+# Interactive: preview the bodyless operation, then explicitly consent.
+savia scenario run 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+# Automation: preview remains on stderr; print the complete returned result.
+savia scenario run 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --yes --output json
+# A deliberately repeated attempt must retain its original key and target.
+savia scenario run 4b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d --yes --idempotency-key 0c9e4f2a-1111-4b22-9c33-abcdefabcdef
+```
+
+**No request body:** the POST sends zero body bytes, not `{}` or JSON `null`,
+and adds no automatic JSON Content-Type. There is no input file or local JSON
+loader, query, If-Match, assumption override, download or output-file option.
+`--input` and `--wait` are rejected. No GET, run-status lookup, polling, server
+cancellation or compensating write is implemented; this is not a generic Job.
+
+Supply `--idempotency-key <uuid>` or let the CLI generate one UUID once. The
+same key appears in preview and request, without case normalization. After local
+config/workspace/output/authentication preflight, the complete escaped method/path,
+workspace, key and `Body: none` preview is flushed to stderr before any write,
+even with `--yes` or `--quiet`. Without `--yes`, a TTY requires explicit `yes`;
+refusal, EOF or Ctrl+C during confirmation sends no request and exits `130`.
+Noninteractive use without `--yes` exits `2` after preview, with no request.
+Preview failure cannot authorize a write; `--yes` grants no API privilege.
+
+The closed response requires UUID `id` and `scenarioId`, status `completed` or
+`failed`, and nonnull open objects `baseline`, `projected`, and `difference`.
+Optional `risks` is a nonnull array of strings; empty objects, empty arrays and
+empty risk strings are valid. Open result objects preserve arbitrary nested JSON,
+including arrays, nulls and control text. Unknown top-level fields are rejected.
+There are no dates, Money, progress, error fields, result links, arithmetic rules,
+lifecycle restrictions or request/response ID-equality requirements.
+
+**Output:** default table (or config `output`) and CSV show only `ID`,
+`SCENARIO ID`, `STATUS`, using safe validated UUIDs and the status enum. No result
+objects, risks, financial summaries or date formatting enter those cells.
+`--output json` preserves the entire validated record; protect captured JSON
+because arbitrary result and risk text may contain private data. `--quiet` takes
+precedence and prints the returned **run ID**, not the requested scenario ID.
+A completed resource exits `0`. A failed resource is still printed in the selected
+format, followed on stderr by the fixed `Error: scenario run failed.` line and
+exit `1`, without displaying arbitrary risk text as an error.
+
+The contract documents `200`; inherited generic valid JSON 2xx handling is
+unchanged. Empty/non-JSON successful bodies and invalid ScenarioRun records fail
+with exit `1`, without echoing arbitrary response values. Missing workspace or
+corrupt config exits `1`, invalid invocation/UUID exits `2`, and absent/expired/
+rejected authentication exits `3` (401 uses the fixed authentication line).
+API errors retain the shared exit mappings: 403 `6`, 404 `7`, 409/422 `8`,
+429 `9`, 5xx `10`, and other errors `1`.
+
+No automatic retry occurs after timeout, dropped connection, API error or invalid
+response. Such failures may follow a successful server operation; after sending,
+the CLI never promises that no write occurred. Retain the preview key and reuse
+the unchanged scenario/workspace/API for a deliberate retry attempt. A new key is
+not a replay guarantee. Backend authorization, atomicity, exactly-once execution,
+replay availability and production integration are not proven by local CLI tests.
 
 ### Config
 
@@ -688,7 +756,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -699,7 +767,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
