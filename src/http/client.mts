@@ -162,6 +162,38 @@ export async function postJson<T>(baseUrl: URL, path: string, body: unknown, opt
   return parseJsonResponse<T>(response);
 }
 
+/** Native multipart only: runtime boundary, one attempt, and no redirect following. */
+export async function postMultipartJson<T>(
+  baseUrl: URL,
+  path: string,
+  body: FormData,
+  options: RequestOptions = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const headers = {
+    accept: "application/json",
+    "user-agent": `savia-cli/${getVersion()}`,
+    ...Object.fromEntries(
+      Object.entries(options.headers ?? {}).filter(([name]) => name.toLowerCase() !== "content-type"),
+    ),
+  };
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, baseUrl), {
+      method: "POST",
+      headers,
+      body,
+      redirect: "error",
+      signal: requestSignal(timeoutMs, options.signal),
+    });
+  } catch (error) {
+    if (isTimeoutError(error)) throw new TimeoutError(timeoutMs);
+    // Transport internals may contain request data; keep multipart failures fixed.
+    throw new NetworkError("multipart upload failed.");
+  }
+  return parseJsonResponse<T>(response);
+}
+
 /** One JSON metadata PATCH; use the same timeout/problem mapping, never retry. */
 export async function patchJson<T>(
   baseUrl: URL,

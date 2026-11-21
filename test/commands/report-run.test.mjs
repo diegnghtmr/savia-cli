@@ -91,6 +91,33 @@ function fixtureDiagnostics() {
     },
   };
 }
+async function collectFixtureBody(req, event) {
+  const chunks = [];
+  for await (const chunk of req) {
+    event.bodyBytes += Buffer.byteLength(chunk);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+test("report: fixture preserves multibyte body across split chunks", async () => {
+  const expected = '{"text":"é🙂","ok":true}';
+  const raw = Buffer.from(expected, "utf8");
+  const cases = [
+    [raw],
+    ...Array.from({ length: raw.length + 1 }, (_, cut) => [raw.subarray(0, cut), raw.subarray(cut)]),
+  ];
+  for (const parts of cases) {
+    const event = { bodyBytes: 0 };
+    async function* chunks() {
+      yield* parts;
+    }
+    const body = await collectFixtureBody(chunks(), event);
+    assert.equal(body, expected);
+    assert.deepEqual(Buffer.from(body, "utf8"), raw);
+    assert.equal(Buffer.byteLength(body, "utf8"), raw.length);
+    assert.equal(event.bodyBytes, raw.length);
+  }
+});
 async function fixture(
   fn,
   {
@@ -112,11 +139,7 @@ async function fixture(
   let fileBacked = false;
   const api = await startFakeApi(async (req, res) => {
     const event = diagnostics.arrival(req, res);
-    let body = "";
-    for await (const chunk of req) {
-      event.bodyBytes += Buffer.byteLength(chunk);
-      body += chunk;
-    }
+    const body = await collectFixtureBody(req, event);
     requests.push({
       method: req.method,
       path: req.url,

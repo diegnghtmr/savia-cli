@@ -1,4 +1,4 @@
-import { getJsonWithAuth, patchJson, postJson, putJson, type RequestOptions } from "./client.mjs";
+import { getJsonWithAuth, patchJson, postJson, postMultipartJson, putJson, type RequestOptions } from "./client.mjs";
 import { ApiProblemError, NotAuthenticatedError } from "./errors.mjs";
 
 /**
@@ -69,6 +69,36 @@ export async function postJsonKeyedWorkspaceScoped<T>(
   );
   try {
     return await postJson<T>(baseUrl, path, body, {
+      ...options,
+      headers: {
+        ...headers,
+        authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        "idempotency-key": idempotencyKey,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+    throw error;
+  }
+}
+
+/** One protected native multipart POST; caller casing cannot override write headers. */
+export async function postMultipartKeyedWorkspaceScoped<T>(
+  baseUrl: URL,
+  path: string,
+  token: string,
+  workspaceId: string,
+  idempotencyKey: string,
+  body: FormData,
+  options: RequestOptions = {},
+): Promise<T> {
+  const protectedHeaders = ["authorization", "x-workspace-id", "idempotency-key", "if-match"];
+  const headers = Object.fromEntries(
+    Object.entries(options.headers ?? {}).filter(([name]) => !protectedHeaders.includes(name.toLowerCase())),
+  );
+  try {
+    return await postMultipartJson<T>(baseUrl, path, body, {
       ...options,
       headers: {
         ...headers,

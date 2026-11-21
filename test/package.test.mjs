@@ -18,6 +18,7 @@ const authored = [
   "src/cli/args.mts",
   "src/cli/product-args.mts",
   "src/cli/input.mts",
+  "src/cli/upload-input.mts",
   "src/cli/sensitive-write.mts",
   "src/command-result.mts",
   "src/commands/account-list.mts",
@@ -31,6 +32,8 @@ const authored = [
   "src/commands/auth-status.mts",
   "src/commands/config.mts",
   "src/commands/fund-contribute.mts",
+  "src/commands/import.mts",
+  "src/commands/import-schema.mts",
   "src/commands/report-export.mts",
   "src/commands/export-schema.mts",
   "src/commands/forecast-balance.mts",
@@ -94,6 +97,9 @@ const authored = [
   "test/commands/report-export.test.mjs",
   "test/commands/forecast-balance.test.mjs",
   "test/commands/scenario-run.test.mjs",
+  "test/commands/import.test.mjs",
+  "test/cli/upload-input.test.mjs",
+  "test/http/multipart-upload.test.mjs",
   "test/http/job-schema.test.mjs",
   "test/commands/report-run.test.mjs",
   "test/http/job-polling.test.mjs",
@@ -154,7 +160,7 @@ test("package:installed-bin", () => {
       [invoke(fixture.path, ["--help"]).status, invoke(fixture.path, ["--help"]).stdout],
       [
         0,
-        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n  savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]\n  savia workspace use <id|name> [--output table|json|csv] [--quiet]\n  savia workspace show [<id>] [--output table|json|csv] [--quiet]\n  savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]\n  savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]\n  savia transaction add --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction update <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction void <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transfer create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia transfer exchange --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia budget show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]\n  savia budget allocate <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <raw>] [--yes] [--output table|json|csv] [--quiet]\n  savia fund contribute <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia report run --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]\n  savia report export --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]\n  savia forecast balance --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]\n  savia scenario run <scenarioId> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n\nCommands:\n  doctor         Show local runtime diagnostics.\n  api ping       Check API connectivity (GET /health).\n  config get     Print a stored config value.\n  config set     Store a config value.\n  config unset   Remove a stored config value.\n  config list    List stored config values.\n  config path    Print the config file path.\n  auth status    Show whether the CLI is authenticated.\n  auth logout    Remove the stored Savia CLI credential.\n  auth login     Log in via device authorization.\n  workspace list List workspaces the token can see.\n  workspace use  Set the active workspace by id or exact name.\n  workspace show Show the active (or given) workspace.\n  account list   List accounts in the selected workspace.\n  account create Create an account after preview and consent.\n  account update Update account metadata after preview and consent.\n  account close  Close an account after preview and consent.\n  transaction list List transactions in the selected workspace.\n  transaction add Add a transaction after preview and consent.\n  transaction update Update a transaction after preview and consent.\n  transaction void Void a transaction with a reason after preview and consent.\n  transfer create Create a transfer after preview and consent.\n  transfer exchange Exchange currencies after preview and consent.\n  budget show    Show a budget in the selected workspace.\n  budget allocate Write budget allocations after preview and consent.\n  fund contribute Contribute to a fund after preview and consent.\n  report run     Run a report after preview and consent.\n  report export  Create export job metadata after preview and consent.\n  forecast balance Create forecast job metadata after preview and consent.\n  scenario run   Run a scenario after preview and consent.\n\nReport run options:\n  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.\n\nReport export options:\n  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.\n\nForecast balance options:\n  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.\n",
+        "Savia CLI\n\nUsage:\n  savia --help\n  savia --version\n  savia doctor\n  savia api ping\n  savia config get <key>\n  savia config set <key> <value>\n  savia config unset <key>\n  savia config list\n  savia config path\n  savia auth status\n  savia auth logout\n  savia auth login [--scope <scope>]...\n  savia workspace list [--cursor <c>] [--all] [--limit <n>] [--output table|json|csv] [--quiet]\n  savia workspace use <id|name> [--output table|json|csv] [--quiet]\n  savia workspace show [<id>] [--output table|json|csv] [--quiet]\n  savia account list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--status active|archived|closed] [--output table|json|csv] [--quiet]\n  savia account create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia account update <id> --input <file> [--workspace <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia account close <id> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--account-id <uuid>] [--category-id <uuid>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--status draft|pending|confirmed|reconciled|voided] [--query <text>] [--output table|json|csv] [--quiet]\n  savia transaction add --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction update <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transaction void <id> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <etag>] [--yes] [--output table|json|csv] [--quiet]\n  savia transfer create --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia transfer exchange --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia budget show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]\n  savia budget allocate <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--if-match <raw>] [--yes] [--output table|json|csv] [--quiet]\n  savia fund contribute <uuid> --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia report run --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]\n  savia report export --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]\n  savia forecast balance --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]\n  savia scenario run <scenarioId> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n  savia import --file <path> [--format-hint csv|xlsx|qif|ofx|qfx] [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]\n\nCommands:\n  doctor         Show local runtime diagnostics.\n  api ping       Check API connectivity (GET /health).\n  config get     Print a stored config value.\n  config set     Store a config value.\n  config unset   Remove a stored config value.\n  config list    List stored config values.\n  config path    Print the config file path.\n  auth status    Show whether the CLI is authenticated.\n  auth logout    Remove the stored Savia CLI credential.\n  auth login     Log in via device authorization.\n  workspace list List workspaces the token can see.\n  workspace use  Set the active workspace by id or exact name.\n  workspace show Show the active (or given) workspace.\n  account list   List accounts in the selected workspace.\n  account create Create an account after preview and consent.\n  account update Update account metadata after preview and consent.\n  account close  Close an account after preview and consent.\n  transaction list List transactions in the selected workspace.\n  transaction add Add a transaction after preview and consent.\n  transaction update Update a transaction after preview and consent.\n  transaction void Void a transaction with a reason after preview and consent.\n  transfer create Create a transfer after preview and consent.\n  transfer exchange Exchange currencies after preview and consent.\n  budget show    Show a budget in the selected workspace.\n  budget allocate Write budget allocations after preview and consent.\n  fund contribute Contribute to a fund after preview and consent.\n  report run     Run a report after preview and consent.\n  report export  Create export job metadata after preview and consent.\n  forecast balance Create forecast job metadata after preview and consent.\n  scenario run   Run a scenario after preview and consent.\n  import         Upload a statement after preview and consent.\n\nReport run options:\n  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.\n\nReport export options:\n  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.\n\nForecast balance options:\n  --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.\n",
       ],
     );
   } finally {
@@ -210,6 +216,7 @@ test("package:static-audit", () => {
       "package/dist/cli/input.mjs",
       "package/dist/cli/product-args.mjs",
       "package/dist/cli/sensitive-write.mjs",
+      "package/dist/cli/upload-input.mjs",
       "package/dist/command-result.mjs",
       "package/dist/commands/account-close.mjs",
       "package/dist/commands/account-create.mjs",
@@ -228,6 +235,8 @@ test("package:static-audit", () => {
       "package/dist/commands/forecast-balance.mjs",
       "package/dist/commands/forecast-schema.mjs",
       "package/dist/commands/fund-contribute.mjs",
+      "package/dist/commands/import-schema.mjs",
+      "package/dist/commands/import.mjs",
       "package/dist/commands/report-export.mjs",
       "package/dist/commands/report-run.mjs",
       "package/dist/commands/report-schema.mjs",
@@ -327,6 +336,19 @@ test("process:network-zero-matrix", () => {
       ["scenario", "cancel"],
       ["scenario", "download"],
       ["scenario", "run"],
+      ["import"],
+      ["import", "--file"],
+      ...[
+        ["--input", "private-file"],
+        ["--wait"],
+        ["--if-match", "private-etag"],
+        ["--cursor", "private-cursor"],
+        ["--all"],
+        ["--commit"],
+        ["--rollback"],
+        ["--format-hint", "null"],
+        ["--format-hint", "pdf"],
+      ].map((flags) => ["import", "--file", "private-file", ...flags]),
       ...[
         ["--input", "private-file"],
         ["--wait"],
@@ -369,6 +391,7 @@ test("package:readme-parity", () => {
   assert.match(readme, /savia transfer exchange --input/);
   assert.match(readme, /savia budget show <uuid>/);
   assert.match(readme, /savia scenario run <scenarioId>/);
+  assert.match(readme, /savia import --file <path>/);
   assert.match(readme, /savia transfer create --input/);
   assert.match(readme, /savia transaction update <id> --input/);
   assert.match(readme, /preserve their original timestamp and offset/);

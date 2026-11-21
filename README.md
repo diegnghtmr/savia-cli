@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. Statement uploads return immediate import-job metadata. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -48,6 +48,7 @@ Usage:
   savia report export --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
   savia forecast balance --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
   savia scenario run <scenarioId> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
+  savia import --file <path> [--format-hint csv|xlsx|qif|ofx|qfx] [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -80,6 +81,7 @@ Commands:
   report export  Create export job metadata after preview and consent.
   forecast balance Create forecast job metadata after preview and consent.
   scenario run   Run a scenario after preview and consent.
+  import         Upload a statement after preview and consent.
 
 Report run options:
   --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
@@ -646,6 +648,82 @@ the unchanged scenario/workspace/API for a deliberate retry attempt. A new key i
 not a replay guarantee. Backend authorization, atomicity, exactly-once execution,
 replay availability and production integration are not proven by local CLI tests.
 
+### Import: upload once, return immediate metadata
+
+`savia import --file <path>` sends one authenticated, workspace-scoped native
+multipart `POST /v1/import-jobs`. CLI tokens need `transactions:write`; default
+login requests read scopes only. Request this write scope through the existing
+login flow when needed. Authorization and import eligibility remain server-owned:
+there is no local stored-scope grant, credential refresh or config change.
+
+```sh
+savia auth login --scope transactions:write
+# Interactive: capture bytes, preview metadata, then explicitly consent.
+savia import --file statement.csv --format-hint csv
+# Automation: preview still appears on stderr; return the raw ImportJob.
+savia import --file statement.bin --yes --output json
+```
+
+**File policy:** the owner-selected client FILE-byte cap is **20 MiB
+(20,971,520 bytes)**, not a backend limit or a limit on the complete multipart
+body. Empty files and arbitrary binary bytes are allowed. No text/JSON parsing,
+recoding, extension filtering, MIME inference or format inference occurs.
+`--format-hint` accepts only an explicit `csv`, `xlsx`, `qif`, `ofx` or `qfx`;
+when omitted, no formatHint part is sent. The runtime generates the multipart
+boundary and the file part uses the captured basename, never the full local path.
+
+Capture finishes before consent using a bounded read with a cap-plus-one overflow
+check. Missing, unreadable, nonregular files and symlinks in any user-path
+component are rejected, including components hidden by `..`. Opening requires
+no-follow and nonblocking facilities and a regular-file descriptor check;
+unavailable facilities fail closed. FIFO/socket input does not authorize upload.
+The detached bytes are not reread after consent even if the path is changed.
+Component inspection does **not** eliminate concurrent ancestor replacement
+races, and reading a concurrently modified file is not an atomic immutable
+snapshot. No permission or privilege workaround is attempted.
+
+**Metadata-only preview:** the existing consent helper flushes escaped method,
+route, workspace, key, captured basename, FILE-byte count, explicit hint (if any),
+and credential-free configured API origin before POST, even with `--yes` or
+`--quiet`. It never previews file contents or the full private file path. Protect
+captured stderr: basenames and workspace/key metadata may still be private.
+Supply a UUID `--idempotency-key` or let the CLI generate one UUID once for both
+preview and request. Without `--yes`, a TTY requires explicit `yes`; no, EOF or
+Ctrl+C during confirmation exits `130` without POST. Noninteractive use requires
+`--yes` (otherwise exit `2` after preview). Preview failure cannot authorize a
+write, and `--yes` is not an authorization grant. Duplicate flags are rejected.
+
+**Immediate response only:** the closed ImportJob requires UUID `id`, status
+`uploaded`, `analyzing`, `awaiting_mapping`, `awaiting_confirmation`, `processing`,
+`completed`, `failed` or `rolled_back`, any string `fileName`, and timezone-bearing
+calendar-valid `createdAt`. Optional nullable fields are UUID `accountId`,
+`detectedFormat` (the five formats above), and integer `totalRows`, `validRows`,
+`duplicateRows`, `errorRows`. Missing and null stay distinct; signed/large integer
+counts are not summed or constrained by positivity, safe-integer, ownership,
+request equality or lifecycle rules. Date-time validation follows the existing
+report calendar/offset/fraction precedent; second 60 is a structural allowance,
+not validation against announced leap seconds or a claim of full RFC strictness.
+
+JSON preserves the raw validated resource, timestamps, fractions, offsets, nulls
+and omissions. Quiet prints its returned ID. Table/CSV columns are `ID`, `STATUS`,
+`FILE`, `CREATED AT`; filename display controls are escaped, not rejected by the
+schema, and dates remain raw. Failed metadata is still visible with fixed
+`Error: import failed.` and exit `1`; all other immediate statuses exit `0`,
+without promising completion. Generic valid JSON 2xx handling remains unchanged;
+empty/non-JSON/malformed success bodies or invalid resources fail with exit `1`.
+API failures retain the shared D5 public diagnostic and exit-code mapping.
+
+There is no `--input`, `--wait`, implicit commit/rollback, mapping/confirmation
+write, GET, polling, download, receipt or provider action. Uploads reject both
+same-origin and cross-origin redirects rather than following them; legacy JSON
+request redirect behavior is unchanged. No automatic retry or replay occurs.
+After a dispatched network/timeout/redirect/unexpected-response failure, stdout
+is empty and a fixed uncertainty diagnostic retains the key without inventing an
+accepted ID or claiming no write occurred. Retain the key and original file bytes,
+workspace and API for manual recovery; do not infer safe replay, exactly-once
+execution or server cancellation. Backend replay availability, authorization,
+import lifecycle and production readiness remain unproven by local CLI behavior.
+
 ### Config
 
 `savia config` reads and writes `$XDG_CONFIG_HOME/savia/config.json`
@@ -756,7 +834,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run`, and `import` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -767,7 +845,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`, and `savia import`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
