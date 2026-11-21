@@ -10,7 +10,7 @@ import { runCli } from "../support/run-cli.mjs";
 const simulateWindows = `--import=data:text/javascript,${encodeURIComponent(
   'Object.defineProperty(process, "platform", { value: "win32" });',
 )}`;
-for (const { label, status, diagnostic, expected } of [
+for (const { label, status, diagnostic, helperStdout = "", expected } of [
   {
     label: "absent",
     status: 2,
@@ -42,6 +42,13 @@ for (const { label, status, diagnostic, expected } of [
     expected: [1, "Windows Credential Manager get failed: exit 2"],
   },
   {
+    label: "process-error-with-stdout-only-diagnostic",
+    status: 2,
+    diagnostic: "",
+    helperStdout: "WARNING: credential helper initialization failed",
+    expected: [1, "Windows Credential Manager get failed: exit 2"],
+  },
+  {
     label: "silent-process-error",
     status: 1,
     diagnostic: "",
@@ -53,7 +60,7 @@ for (const { label, status, diagnostic, expected } of [
     try {
       writeFileSync(
         join(dir, "pwsh"),
-        '#!/bin/sh\n[ "$SAVIA_CRED_ACTION" = delete ] && exit 0\n[ "$SAVIA_CRED_ACTION" = get ] || exit 99\nprintf "%s" "$FAKE_DIAGNOSTIC" >&2\nexit "$FAKE_STATUS"\n',
+        '#!/bin/sh\n[ "$SAVIA_CRED_ACTION" = delete ] && exit 0\n[ "$SAVIA_CRED_ACTION" = get ] || exit 99\nprintf "%s" "$FAKE_STDOUT"\nprintf "%s" "$FAKE_DIAGNOSTIC" >&2\nexit "$FAKE_STATUS"\n',
         { mode: 0o700 },
       );
       const env = {
@@ -64,6 +71,7 @@ for (const { label, status, diagnostic, expected } of [
         SAVIA_CREDENTIAL_STORE: "keychain",
         SAVIA_TOKEN: undefined,
         FAKE_DIAGNOSTIC: diagnostic,
+        FAKE_STDOUT: helperStdout,
         FAKE_STATUS: String(status),
       };
       const result = runCli(["auth", "status"], env);

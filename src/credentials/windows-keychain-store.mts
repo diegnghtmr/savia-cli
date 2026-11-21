@@ -145,7 +145,8 @@ export function createWindowsKeychainStore(env: NodeJS.ProcessEnv, executable: s
     name: "keychain (Windows Credential Manager)",
     async get(account) {
       const result = await run(executable, "get", account, env);
-      if (result.status === GET_NOT_FOUND_EXIT_STATUS && result.stderr === "") return undefined;
+      // Absence is only the helper's silent ERROR_NOT_FOUND exit; any output means a failure.
+      if (result.status === GET_NOT_FOUND_EXIT_STATUS && result.stderr === "" && result.stdout === "") return undefined;
       if (result.status !== 0) {
         throw KeychainCommandError.fromProcessFailure(STORE_NAME, "get", result.status, result.stderr);
       }
