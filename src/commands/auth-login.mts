@@ -37,8 +37,7 @@ const MIN_POLL_INTERVAL_MS = 1;
 const SERVER_POLL_INTERVAL_FLOOR_MS = 1_000;
 // Bounded exponential backoff cap applied when a poll hits a transient failure (NetworkError,
 // TimeoutError, or a 5xx) rather than a device-poll outcome: the wait interval doubles each time,
-// up to this cap, so a prolonged API outage during the device code's own lifetime degrades
-// gracefully instead of retrying as fast as possible.
+// up to this cap unless the current interval is already longer (for example, after Retry-After).
 const MAX_POLL_BACKOFF_INTERVAL_MS = 30_000;
 
 /**
@@ -124,9 +123,9 @@ function resolveInitialPollIntervalMs(serverIntervalSeconds: number, env: NodeJS
   return Math.max(parsed, MIN_POLL_INTERVAL_MS);
 }
 
-/** Doubles the current poll interval on a transient failure, capped at MAX_POLL_BACKOFF_INTERVAL_MS. */
+/** Backs off without shortening the current interval, even when it already exceeds the cap. */
 function nextBackoffIntervalMs(intervalMs: number): number {
-  return Math.min(intervalMs * 2, MAX_POLL_BACKOFF_INTERVAL_MS);
+  return Math.max(intervalMs, Math.min(intervalMs * 2, MAX_POLL_BACKOFF_INTERVAL_MS));
 }
 
 /** A transient failure worth retrying while polling: a transport failure, or a 5xx from the API. */
@@ -243,28 +242,20 @@ async function pollForToken(
       if (cancellation.cancelled()) return { kind: "cancelled" };
       if (error instanceof RateLimitedError) {
         intervalMs = Math.max(intervalMs, error.retryAfterMs);
-        await sleep(intervalMs, cancellation.signal);
-        continue;
-      }
-      if (error instanceof ApiProblemError && error.status === 400) {
+      } else if (error instanceof ApiProblemError && error.status === 400) {
         if (error.code === "access_denied") return { kind: "denied" };
         if (error.code === "expired_token") return { kind: "expired" };
         if (error.code === "slow_down") intervalMs += resolveSlowDownIncrementMs(env);
-        // "authorization_pending" and every other/unknown code (including
-        // today's real backend's flat "bad-request"): still pending.
-        await sleep(intervalMs, cancellation.signal);
-        continue;
-      }
-      // A transient failure (transport error or 5xx) never ends the login by itself: back off and
-      // keep polling within the device code's own lifetime (the deadline check at the top of this
-      // loop), per RFC 8628 client resilience. Any other 4xx (not pending/slow_down/429) still
-      // falls through and fails fast below.
-      if (isTransientPollFailure(error)) {
+        // Other codes, including authorization_pending and the backend's bad-request, are still pending.
+      } else if (isTransientPollFailure(error)) {
         intervalMs = nextBackoffIntervalMs(intervalMs);
-        await sleep(intervalMs, cancellation.signal);
-        continue;
+      } else {
+        throw error;
       }
-      throw error;
+      // Wake at expiry even if the next poll would be much later. The loop
+      // checks cancellation and expiry before starting another request.
+      const remainingMs = deadline - Date.now();
+      if (remainingMs > 0) await sleep(Math.min(intervalMs, remainingMs), cancellation.signal);
     }
   }
 }

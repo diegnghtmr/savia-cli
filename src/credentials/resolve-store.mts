@@ -24,6 +24,20 @@ export interface ResolvedCredentialStore {
   fallbackWarning?: string;
 }
 
+const WINDOWS_POWERSHELL_CANDIDATES = ["powershell.exe", "pwsh.exe", "pwsh"] as const;
+
+/**
+ * Detects which PowerShell executable name is actually on PATH, in the
+ * order given by WINDOWS_POWERSHELL_CANDIDATES, so the caller spawns the
+ * same executable it detected.
+ */
+async function detectWindowsPowerShellExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  for (const candidate of WINDOWS_POWERSHELL_CANDIDATES) {
+    if (await commandExistsOnPath(candidate, env)) return candidate;
+  }
+  return undefined;
+}
+
 /**
  * Resolves the credential store backend (D4). Precedence:
  * SAVIA_CREDENTIAL_STORE=file|keychain (explicit; "keychain" fails clearly
@@ -42,24 +56,6 @@ export interface ResolvedCredentialStore {
  * line fed in, so the secret would only move from this process's argv to
  * that stdin-fed command text -- it was deferred rather than adopted.
  */
-const WINDOWS_POWERSHELL_CANDIDATES = ["powershell.exe", "pwsh.exe", "pwsh"] as const;
-
-/**
- * Detects which PowerShell executable name is actually on PATH, in the
- * order given by WINDOWS_POWERSHELL_CANDIDATES. Returns that exact name --
- * never a fixed default -- so the caller spawns the same executable it just
- * detected (item 4): accepting `pwsh`/`pwsh.exe` here but always spawning
- * `powershell.exe` would make the backend fail with a "not found" error on
- * a PowerShell-only-as-pwsh machine even though detection said a keychain
- * backend was available.
- */
-async function detectWindowsPowerShellExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  for (const candidate of WINDOWS_POWERSHELL_CANDIDATES) {
-    if (await commandExistsOnPath(candidate, env)) return candidate;
-  }
-  return undefined;
-}
-
 export async function resolveCredentialStore(
   options: ResolveCredentialStoreOptions = {},
 ): Promise<ResolvedCredentialStore> {

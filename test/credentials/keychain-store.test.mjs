@@ -1,9 +1,84 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { resolveCredentialStore } from "../../dist/credentials/resolve-store.mjs";
+import { runCli } from "../support/run-cli.mjs";
+
+// A fake PowerShell exercises the CLI-to-process status contract on Linux, not Win32 P/Invoke.
+const simulateWindows = `--import=data:text/javascript,${encodeURIComponent(
+  'Object.defineProperty(process, "platform", { value: "win32" });',
+)}`;
+for (const { label, status, diagnostic, expected } of [
+  {
+    label: "absent",
+    status: 2,
+    diagnostic: "",
+    expected: [3, "not logged in or token expired — run 'savia auth login'."],
+  },
+  {
+    label: "read-error",
+    status: 1,
+    diagnostic: "CredRead failed with error 5",
+    expected: [1, "Windows Credential Manager get failed: exit 1: CredRead failed with error 5"],
+  },
+  {
+    label: "process-error-with-absence-exit-code",
+    status: 2,
+    diagnostic: "PowerShell could not load the credential helper",
+    expected: [1, "Windows Credential Manager get failed: exit 2: PowerShell could not load the credential helper"],
+  },
+  {
+    label: "read-error-redacts-credential-in-diagnostic",
+    status: 1,
+    diagnostic: `CredRead failed with error 5\nsvt_${"z".repeat(43)}`,
+    expected: [1, "Windows Credential Manager get failed: exit 1: CredRead failed with error 5"],
+  },
+  {
+    label: "process-error-with-redacted-absence-exit-code",
+    status: 2,
+    diagnostic: `svt_${"z".repeat(43)}`,
+    expected: [1, "Windows Credential Manager get failed: exit 2"],
+  },
+  {
+    label: "silent-process-error",
+    status: 1,
+    diagnostic: "",
+    expected: [1, "Windows Credential Manager get failed: exit 1"],
+  },
+]) {
+  test(`windows-keychain-store:auth-status-${label}`, { skip: process.platform !== "linux" }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "savia-fake-powershell-"));
+    try {
+      writeFileSync(
+        join(dir, "pwsh"),
+        '#!/bin/sh\n[ "$SAVIA_CRED_ACTION" = delete ] && exit 0\n[ "$SAVIA_CRED_ACTION" = get ] || exit 99\nprintf "%s" "$FAKE_DIAGNOSTIC" >&2\nexit "$FAKE_STATUS"\n',
+        { mode: 0o700 },
+      );
+      const env = {
+        NODE_OPTIONS: simulateWindows,
+        PATH: dir,
+        SAVIA_CONFIG_DIR: dir,
+        SAVIA_API_URL: "http://127.0.0.1:1",
+        SAVIA_CREDENTIAL_STORE: "keychain",
+        SAVIA_TOKEN: undefined,
+        FAKE_DIAGNOSTIC: diagnostic,
+        FAKE_STATUS: String(status),
+      };
+      const result = runCli(["auth", "status"], env);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [expected[0], "", `Error: ${expected[1]}\n`]);
+      if (label === "absent" || label === "process-error-with-absence-exit-code") {
+        const logout = runCli(["auth", "logout"], env);
+        const wording = label === "absent" ? "Already logged out" : "Logged out";
+        assert.deepEqual([logout.status, logout.stdout, logout.stderr], [0, `${wording} of http://127.0.0.1:1.\n`, ""]);
+      }
+      assert.deepEqual(readdirSync(dir), ["pwsh"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 // T3 exception to this repo's black-box-spawn-the-CLI test style: there is
 // no CLI verb yet that writes to the credential store (`savia auth login`

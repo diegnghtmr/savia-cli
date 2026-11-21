@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -144,7 +144,7 @@ function withAuthorizeTracking(handler, onAuthorize) {
 }
 
 /** Authorizes immediately, then answers every device/token poll with a 503 problem+json (a transient server failure). */
-function transientPollFailureHandler({ expiresIn = 600 } = {}) {
+function transientPollFailureHandler({ expiresIn = 600, interval = 1 } = {}) {
   return (req, res) => {
     if (req.method === "POST" && req.url === "/v1/cli/device/authorize") {
       drainRequest(req, () =>
@@ -153,7 +153,7 @@ function transientPollFailureHandler({ expiresIn = 600 } = {}) {
           userCode: "ABCD2345",
           verificationUri: "https://example.savia.internal/device",
           expiresIn,
-          interval: 1,
+          interval,
         }),
       );
       return;
@@ -174,7 +174,7 @@ function transientPollFailureHandler({ expiresIn = 600 } = {}) {
 }
 
 /** Authorizes immediately, fails the first `failuresBeforeSuccess` polls with a 503, then succeeds. */
-function transientThenSuccessTokenHandler(failuresBeforeSuccess, tokenResponse) {
+function transientThenSuccessTokenHandler(failuresBeforeSuccess, tokenResponse, interval = 1) {
   let cursor = 0;
   return (req, res) => {
     if (req.method === "POST" && req.url === "/v1/cli/device/authorize") {
@@ -184,7 +184,7 @@ function transientThenSuccessTokenHandler(failuresBeforeSuccess, tokenResponse) 
           userCode: "ABCD2345",
           verificationUri: "https://example.savia.internal/device",
           expiresIn: 600,
-          interval: 1,
+          interval,
         }),
       );
       return;
@@ -374,51 +374,114 @@ test("auth-login:slow-down-then-success", () =>
     }
   }));
 
-test("auth-login:transient-5xx-retries-grow-the-backoff-and-eventually-succeed", (t) =>
-  withTempDir(async (dir) => {
-    const polls = [];
-    const handler = transientThenSuccessTokenHandler(2, {
-      accessToken: TOKEN,
-      tokenType: "Bearer",
-      expiresIn: 2_592_000,
-      scope: "accounts:read",
-    });
-    const fakeApi = await startFakeApi((req, res) => {
-      if (req.method === "POST" && req.url === "/v1/cli/device/token") {
-        const poll = { arrivedAt: performance.now(), respondedAt: undefined };
-        polls.push(poll);
-        res.once("finish", () => {
-          poll.respondedAt = performance.now();
+const LOGIN_INSTRUCTIONS =
+  "To finish logging in, open: https://example.savia.internal/device\nAnd enter this code: ABCD2345\nWaiting for approval... (press Ctrl+C to cancel)\n";
+
+// Observe requested poll delays instead of wall-clock gaps. Leave the transport's own timers alone.
+function capturePollDelays(file, { advanceClock = false } = {}) {
+  const preload = `
+    import { appendFileSync } from 'node:fs';
+    const schedule = globalThis.setTimeout;
+    let clock = Date.now();
+    if (${advanceClock}) Date.now = () => clock;
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      const caller = new Error().stack.split('\\n')[2];
+      if (!caller.includes('/dist/commands/auth-login.mjs:')) return schedule(callback, delay, ...args);
+      appendFileSync(${JSON.stringify(file)}, JSON.stringify(delay) + '\\n');
+      return schedule(() => {
+        clock += delay;
+        callback(...args);
+      }, 1);
+    };
+  `;
+  return `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+}
+
+for (const { label, interval, override, delays } of [
+  { label: "grows-the-backoff", interval: 1, override: "100", delays: [200, 400] },
+  { label: "never-shortens-the-server-interval", interval: 45, override: undefined, delays: [45_000, 45_000] },
+]) {
+  test(`auth-login:transient-5xx-${label}`, () =>
+    withTempDir(async (dir) => {
+      let polls = 0;
+      const handler = transientThenSuccessTokenHandler(
+        2,
+        { accessToken: TOKEN, tokenType: "Bearer", expiresIn: 2_592_000, scope: "accounts:read" },
+        interval,
+      );
+      const fakeApi = await startFakeApi((req, res) => {
+        if (req.method === "POST" && req.url === "/v1/cli/device/token") polls++;
+        handler(req, res);
+      });
+      try {
+        const log = join(dir, "delays.ndjson");
+        const result = await run(dir, [], {
+          NODE_OPTIONS: capturePollDelays(log),
+          SAVIA_API_URL: fakeApi.baseUrl,
+          SAVIA_AUTH_POLL_INTERVAL_MS: override,
         });
+        assert.equal(result.status, 0);
+        assert.equal(result.stderr, LOGIN_INSTRUCTIONS);
+        const { expiresAt } = JSON.parse(readFileSync(join(dir, "credentials.json"), "utf8"))[fakeApi.baseUrl];
+        assert.equal(
+          result.stdout,
+          `status: logged in\nstore: file (unencrypted)\napi_url: ${fakeApi.baseUrl}\nexpires_at: ${expiresAt}\nscopes: accounts:read\n`,
+        );
+        assert.equal(polls, 3, "two failed polls must precede the successful poll");
+        assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map(Number), delays);
+      } finally {
+        await fakeApi.close();
       }
-      handler(req, res);
-    });
-    try {
-      const result = await run(dir, [], { SAVIA_API_URL: fakeApi.baseUrl, SAVIA_AUTH_POLL_INTERVAL_MS: "100" });
-      assert.equal(result.status, 0);
-      assert.match(result.stdout, /^status: logged in\n/);
-      assert.equal(polls.length, 3, "two failed polls must precede the successful poll");
-      assert.ok(
-        polls.every((poll) => Number.isFinite(poll.respondedAt)),
-        "every poll response must finish",
+    }));
+}
+
+// This value is intentionally not shaped like a Savia token: knowing the value must still prevent disclosure.
+const OPAQUE_TOKEN = "synthetic-value-echoed-by-keychain";
+for (const { label, status, message, token = TOKEN, diagnostic = "keyring is locked" } of [
+  { label: "reports-keychain-failure", status: 17, message: "secret-tool store failed: exit 17: keyring is locked" },
+  {
+    label: "redacts-credential-in-diagnostic",
+    status: 17,
+    token: OPAQUE_TOKEN,
+    diagnostic: `helper read ${OPAQUE_TOKEN}\nsvt_${"z".repeat(43)}\nkeyring is locked`,
+    message: "secret-tool store failed: exit 17: keyring is locked",
+  },
+  { label: "rejects-false-success", status: 0, message: "internal failure." },
+]) {
+  test(`auth-login:early-stdin-close-${label}`, { skip: process.platform !== "linux" }, () =>
+    withTempDir(async (dir) => {
+      // More than a pipe/socket buffer can hold, so the write fails when the fake closes stdin without reading.
+      const fakeApi = await startFakeApi(
+        transientThenSuccessTokenHandler(0, {
+          accessToken: token,
+          tokenType: "Bearer",
+          expiresIn: 60,
+          scope: "x".repeat(1024 * 1024),
+        }),
       );
-      // Measure from each completed failure response, not process startup or
-      // request arrival: server response time must not masquerade as backoff.
-      // A 100ms base yields 200ms then 400ms waits. Allow 40ms early jitter
-      // and require only 100ms growth, not an exact ratio or scheduling time.
-      const firstWaitMs = polls[1].arrivedAt - polls[0].respondedAt;
-      const secondWaitMs = polls[2].arrivedAt - polls[1].respondedAt;
-      t.diagnostic(`transient retry waits: ${firstWaitMs.toFixed(1)}ms -> ${secondWaitMs.toFixed(1)}ms`);
-      assert.ok(firstWaitMs >= 160, `expected the first transient backoff, got ${firstWaitMs}ms`);
-      assert.ok(secondWaitMs >= 360, `expected the second transient backoff, got ${secondWaitMs}ms`);
-      assert.ok(
-        secondWaitMs - firstWaitMs >= 100,
-        `expected meaningful backoff growth (${firstWaitMs}ms -> ${secondWaitMs}ms)`,
-      );
-    } finally {
-      await fakeApi.close();
-    }
-  }));
+      try {
+        writeFileSync(
+          join(dir, "secret-tool"),
+          `#!/bin/sh\n[ "$1" = store ] || exit 99\nexec 0<&-\nprintf '%s\\n' "$FAKE_DIAGNOSTIC" >&2\nexit ${status}\n`,
+          { mode: 0o700 },
+        );
+        const result = await run(dir, [], {
+          PATH: dir,
+          SAVIA_API_URL: fakeApi.baseUrl,
+          SAVIA_CREDENTIAL_STORE: "keychain",
+          FAKE_DIAGNOSTIC: diagnostic,
+        });
+        assert.deepEqual(
+          [result.status, result.stdout, result.stderr],
+          [1, "", `${LOGIN_INSTRUCTIONS}Error: ${message}\n`],
+        );
+        assertCredentialsAbsent(dir);
+      } finally {
+        await fakeApi.close();
+      }
+    }),
+  );
+}
 
 test("auth-login:transient-failures-that-outlast-the-device-code-end-in-a-clear-expiry-not-a-generic-error", () =>
   withTempDir(async (dir) => {
@@ -428,6 +491,37 @@ test("auth-login:transient-failures-that-outlast-the-device-code-end-in-a-clear-
       assert.equal(result.status, 5);
       assert.equal(result.stdout, "");
       assert.match(result.stderr, /expired/i);
+    } finally {
+      await fakeApi.close();
+    }
+  }));
+
+test("auth-login:expires-before-a-long-transient-retry", () =>
+  withTempDir(async (dir) => {
+    let polls = 0;
+    const handler = transientPollFailureHandler({ expiresIn: 1, interval: 45 });
+    const fakeApi = await startFakeApi((req, res) => {
+      if (req.method === "POST" && req.url === "/v1/cli/device/token") polls++;
+      handler(req, res);
+    });
+    try {
+      const log = join(dir, "delays.ndjson");
+      const result = await run(dir, [], {
+        SAVIA_API_URL: fakeApi.baseUrl,
+        SAVIA_AUTH_POLL_INTERVAL_MS: undefined,
+        NODE_OPTIONS: capturePollDelays(log, { advanceClock: true }),
+      });
+      assert.deepEqual(
+        [result.status, result.stdout, result.stderr],
+        [
+          5,
+          "",
+          `${LOGIN_INSTRUCTIONS}Error: the device authorization expired before it was approved -- run 'savia auth login' again.\n`,
+        ],
+      );
+      assert.equal(polls, 1);
+      assertCredentialsAbsent(dir);
+      assert.equal(readFileSync(log, "utf8"), "1000\n");
     } finally {
       await fakeApi.close();
     }

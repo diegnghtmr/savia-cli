@@ -3,6 +3,11 @@ import { runProcess } from "./process-runner.mjs";
 import type { CredentialStore } from "./store.mjs";
 import { parseStoredCredentialRecord, type StoredCredential } from "./token.mjs";
 
+const STORE_NAME = "Windows Credential Manager";
+// 0 is success (including an idempotent delete). The script's explicit
+// CredRead ERROR_NOT_FOUND exits 2 with no diagnostic.
+const GET_NOT_FOUND_EXIT_STATUS = 2;
+
 /**
  * Windows Credential Manager (a "Generic" credential), driven through a
  * fixed PowerShell script via P/Invoke (advapi32 CredWrite/CredRead/
@@ -87,10 +92,9 @@ switch ($Action) {
     if (-not [SaviaCliCred]::CredRead($Target, $CRED_TYPE_GENERIC, 0, [ref]$ptr)) {
       $lastError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
       if ($lastError -eq $ERROR_NOT_FOUND) {
-        exit 1
+        exit ${GET_NOT_FOUND_EXIT_STATUS}
       }
-      Write-Error "CredRead failed with error $lastError"
-      exit 2
+      throw "CredRead failed with error $lastError"
     }
     try {
       $cred = [Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][SaviaCliCred+CREDENTIAL])
@@ -117,22 +121,6 @@ switch ($Action) {
 }
 `;
 
-const STORE_NAME = "Windows Credential Manager";
-// The script's own exit convention (see the `get`/`delete` PowerShell
-// branches above): 0 is success, 1 is "no matching credential" for `get`
-// and `delete` alike, and anything else (2 for `get`, 1 for `set`/`delete`
-// paired with a Write-Error) is a genuine failure.
-const NOT_FOUND_EXIT_STATUS = 1;
-
-function fail(action: string, detail: string): never {
-  throw new KeychainCommandError(STORE_NAME, action, detail);
-}
-
-function commandFailureDetail(status: number, stderr: string): string {
-  const trimmed = stderr.trim();
-  return trimmed.length > 0 ? `exit ${status}: ${trimmed}` : `exit ${status}`;
-}
-
 function run(
   executable: string,
   action: "set" | "get" | "delete",
@@ -157,22 +145,34 @@ export function createWindowsKeychainStore(env: NodeJS.ProcessEnv, executable: s
     name: "keychain (Windows Credential Manager)",
     async get(account) {
       const result = await run(executable, "get", account, env);
-      if (result.status === NOT_FOUND_EXIT_STATUS) return undefined;
-      if (result.status !== 0) fail("get", commandFailureDetail(result.status, result.stderr));
-      return parseStoredCredentialRecord(result.stdout, (reason) =>
-        fail("get", `stored record is corrupt (${reason})`),
-      );
+      if (result.status === GET_NOT_FOUND_EXIT_STATUS && result.stderr === "") return undefined;
+      if (result.status !== 0) {
+        throw KeychainCommandError.fromProcessFailure(STORE_NAME, "get", result.status, result.stderr);
+      }
+      return parseStoredCredentialRecord(result.stdout, (reason) => {
+        throw new KeychainCommandError(STORE_NAME, "get", `stored record is corrupt (${reason})`);
+      });
     },
     async set(account, credential: StoredCredential) {
       const result = await run(executable, "set", account, env, JSON.stringify(credential));
-      if (result.status !== 0) fail("set", commandFailureDetail(result.status, result.stderr));
+      if (result.status !== 0) {
+        throw KeychainCommandError.fromProcessFailure(
+          STORE_NAME,
+          "set",
+          result.status,
+          result.stderr,
+          credential.token,
+        );
+      }
     },
     async delete(account) {
       const result = await run(executable, "delete", account, env);
       // The script's `delete` branch already exits 0 both when it removed a
       // credential and when none existed (ERROR_NOT_FOUND); only another
       // exit status here is a genuine failure.
-      if (result.status !== 0) fail("delete", commandFailureDetail(result.status, result.stderr));
+      if (result.status !== 0) {
+        throw KeychainCommandError.fromProcessFailure(STORE_NAME, "delete", result.status, result.stderr);
+      }
     },
   };
 }

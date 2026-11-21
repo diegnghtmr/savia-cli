@@ -1,3 +1,5 @@
+import { CLI_TOKEN_IN_TEXT_PATTERN } from "./token.mjs";
+
 /**
  * A credentials file that could not be trusted: missing permissions safety,
  * invalid JSON, not an object, or an entry that fails schema validation.
@@ -70,13 +72,28 @@ export class InvalidTokenError extends Error {
  * session, ...) or a stored record that could not be parsed back into a
  * valid StoredCredential. Both must surface here rather than being read as
  * "not stored" -- the two are indistinguishable to a caller otherwise, and
- * only one of them means "not logged in". Never includes the secret itself:
- * `detail` is built only from the tool's own exit status/stderr or the
- * validator's field-level reason.
+ * only one of them means "not logged in". Use fromProcessFailure for raw
+ * helper stderr; the constructor takes a safe detail from the caller.
  */
 export class KeychainCommandError extends Error {
   constructor(store: string, action: string, detail: string) {
     super(`${store} ${action} failed: ${detail}`);
     this.name = "KeychainCommandError";
+  }
+
+  static fromProcessFailure(
+    store: string,
+    action: string,
+    status: number,
+    stderr: string,
+    storedToken?: string,
+  ): KeychainCommandError {
+    const exit = `exit ${status}`;
+    for (const line of stderr.split(/[\r\n\u2028\u2029]/)) {
+      if (CLI_TOKEN_IN_TEXT_PATTERN.test(line) || (storedToken && line.includes(storedToken))) continue;
+      const diagnostic = line.trim();
+      if (diagnostic.length > 0) return new KeychainCommandError(store, action, `${exit}: ${diagnostic}`);
+    }
+    return new KeychainCommandError(store, action, exit);
   }
 }

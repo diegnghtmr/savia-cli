@@ -10,8 +10,8 @@
 //
 // Exit convention (mirrors the real script):
 //   set:    0 success, 1 a genuine failure (CredWrite failed)
-//   get:    0 success (secret on stdout), 1 "no matching credential"
-//           (silent), 2 a genuine failure (stderr message)
+//   get:    0 success (secret on stdout), 1 a genuine failure (stderr message),
+//           2 "no matching credential" (silent)
 //   delete: 0 success (removed or nothing matched), 1 a genuine failure
 //           (stderr message)
 //
@@ -58,9 +58,9 @@ if (action === "set") {
   writeState(state);
   process.exit(0);
 } else if (action === "get") {
-  if (failingActions.has("get")) fail(2, "simulated CredRead failure");
+  if (failingActions.has("get")) fail(1, "simulated CredRead failure");
   const secret = state[account];
-  if (secret === undefined) process.exit(1); // no matching credential: silent, empty stderr
+  if (secret === undefined) process.exit(2); // no matching credential: silent, empty stderr
   process.stdout.write(secret);
   process.exit(0);
 } else if (action === "delete") {

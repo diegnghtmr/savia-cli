@@ -19,7 +19,9 @@ export interface StoredCredential {
 // here so a corrupt or hand-edited stored credential, or an invalid
 // SAVIA_TOKEN override, is rejected before it is ever sent as a bearer
 // credential.
-export const CLI_TOKEN_PATTERN = /^svt_[A-Za-z0-9_-]{43}$/;
+const CLI_TOKEN_SOURCE = "svt_[A-Za-z0-9_-]{43}";
+export const CLI_TOKEN_PATTERN = new RegExp(`^${CLI_TOKEN_SOURCE}$`);
+export const CLI_TOKEN_IN_TEXT_PATTERN = new RegExp(CLI_TOKEN_SOURCE);
 
 export function isValidCliToken(value: string): boolean {
   return CLI_TOKEN_PATTERN.test(value);

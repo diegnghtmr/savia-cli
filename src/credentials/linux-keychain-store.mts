@@ -6,15 +6,6 @@ import { parseStoredCredentialRecord, type StoredCredential } from "./token.mjs"
 const SERVICE_ATTRIBUTE = ["service", "savia-cli"] as const;
 const STORE_NAME = "secret-tool";
 
-function fail(action: string, detail: string): never {
-  throw new KeychainCommandError(STORE_NAME, action, detail);
-}
-
-function commandFailureDetail(status: number, stderr: string): string {
-  const trimmed = stderr.trim();
-  return trimmed.length > 0 ? `exit ${status}: ${trimmed}` : `exit ${status}`;
-}
-
 /**
  * The Linux keychain backend (D4): GNOME Keyring / libsecret via
  * `secret-tool`, driven with `child_process.spawn` argv arrays (never a
@@ -38,11 +29,13 @@ export function createLinuxKeychainStore(env: NodeJS.ProcessEnv): CredentialStor
         // Only the former means "not stored"; the latter must not be read
         // as "not logged in".
         if (result.stderr.trim().length === 0) return undefined;
-        fail("lookup", commandFailureDetail(result.status, result.stderr));
+        throw KeychainCommandError.fromProcessFailure(STORE_NAME, "lookup", result.status, result.stderr);
       }
       const secret = result.stdout.replace(/\n$/, "");
       if (secret.length === 0) return undefined;
-      return parseStoredCredentialRecord(secret, (reason) => fail("lookup", `stored record is corrupt (${reason})`));
+      return parseStoredCredentialRecord(secret, (reason) => {
+        throw new KeychainCommandError(STORE_NAME, "lookup", `stored record is corrupt (${reason})`);
+      });
     },
     async set(account, credential: StoredCredential) {
       const label = `Savia CLI token for ${account}`;
@@ -51,7 +44,15 @@ export function createLinuxKeychainStore(env: NodeJS.ProcessEnv): CredentialStor
         ["store", `--label=${label}`, ...SERVICE_ATTRIBUTE, "account", account],
         { env, stdin: JSON.stringify(credential) },
       );
-      if (result.status !== 0) fail("store", commandFailureDetail(result.status, result.stderr));
+      if (result.status !== 0) {
+        throw KeychainCommandError.fromProcessFailure(
+          STORE_NAME,
+          "store",
+          result.status,
+          result.stderr,
+          credential.token,
+        );
+      }
     },
     async delete(account) {
       const result = await runProcess("secret-tool", ["clear", ...SERVICE_ATTRIBUTE, "account", account], { env });
@@ -59,7 +60,9 @@ export function createLinuxKeychainStore(env: NodeJS.ProcessEnv): CredentialStor
       // existed (removing an absent item is not itself an error), so
       // deletion stays idempotent (auth logout) without treating a genuine
       // failure the same way: only a non-zero exit here is one.
-      if (result.status !== 0) fail("clear", commandFailureDetail(result.status, result.stderr));
+      if (result.status !== 0) {
+        throw KeychainCommandError.fromProcessFailure(STORE_NAME, "clear", result.status, result.stderr);
+      }
     },
   };
 }

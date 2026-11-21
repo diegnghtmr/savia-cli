@@ -48,10 +48,10 @@ export class ProcessTimeoutError extends Error {
  * child's argv (and therefore never in `ps` output). Used by every OS
  * keychain backend (D4).
  *
- * Settles exactly once: whichever of "closed", "spawn/runtime error",
- * "timed out", or "stdin write failed (e.g. EPIPE, when the child closed its
- * end early)" happens first wins, and every later one of those is ignored
- * rather than causing a duplicate settle or an unhandled 'error' event.
+ * Settles exactly once. An early stdin close (EPIPE) waits for the child
+ * status and stderr, bounded by the same timeout as a normal run. A failed
+ * child supplies the keychain diagnostic; a successful child cannot hide
+ * that its stdin write failed.
  */
 export function runProcess(
   command: string,
@@ -63,6 +63,7 @@ export function runProcess(
     const child = spawn(command, args, { env: options.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let brokenPipe: Error | undefined;
     let settled = false;
 
     const timer = setTimeout(() => {
@@ -85,11 +86,13 @@ export function runProcess(
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
-    // Without this listener, a write failure (EPIPE when the child closed
-    // its stdin early, e.g. it exited before reading it) throws as an
-    // unhandled 'error' event on the stream and crashes this process
-    // instead of rejecting the promise like every other failure here.
-    child.stdin.on("error", (error) => settleReject(error));
+    child.stdin.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code === "EPIPE") {
+        brokenPipe = error;
+      } else {
+        settleReject(error);
+      }
+    });
     child.once("error", (error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         settleReject(new CommandNotFoundError(command));
@@ -99,6 +102,10 @@ export function runProcess(
     });
     child.once("close", (status) => {
       if (settled) return;
+      if (status === 0 && brokenPipe !== undefined) {
+        settleReject(brokenPipe);
+        return;
+      }
       settled = true;
       clearTimeout(timer);
       resolve({ status: status ?? 1, stdout, stderr });
