@@ -8,6 +8,7 @@ import {
   UnexpectedResponseError,
   parseProblemDetails,
 } from "./errors.mjs";
+import { readServerEvents } from "./server-events.mjs";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 // Used only when a 429 response omits Retry-After (the contract always sends
@@ -233,4 +234,81 @@ export async function getJsonWithAuth<T>(
     if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
     throw error;
   }
+}
+
+interface KeyedRequest {
+  baseUrl: URL;
+  path: string;
+  token: string;
+  idempotencyKey: string;
+  timeoutMs?: number;
+  workspaceId?: string;
+}
+
+/** Keyed agent/MCP writes send to the configured API once; never follow a redirect. */
+async function sendKeyedRequest(
+  request: KeyedRequest,
+  method: "POST" | "DELETE",
+  accept: string,
+  expectedStatus: number,
+  body?: unknown,
+): Promise<Response> {
+  const { baseUrl, path, token, idempotencyKey, timeoutMs = DEFAULT_TIMEOUT_MS, workspaceId } = request;
+  const headers = {
+    accept,
+    "user-agent": `savia-cli/${getVersion()}`,
+    authorization: `Bearer ${token}`,
+    "idempotency-key": idempotencyKey,
+    ...(workspaceId === undefined ? {} : { "x-workspace-id": workspaceId }),
+    ...(body === undefined ? {} : { "content-type": "application/json" }),
+  };
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, baseUrl), {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "manual",
+      signal: requestSignal(timeoutMs, undefined),
+    });
+  } catch (error) {
+    if (isTimeoutError(error)) throw new TimeoutError(timeoutMs);
+    throw new NetworkError("request failed.");
+  }
+  if (!response.ok) {
+    try {
+      await parseJsonResponse(response);
+    } catch (error) {
+      if (error instanceof ApiProblemError && error.status === 401) throw new NotAuthenticatedError();
+      throw error;
+    }
+  }
+  if (response.status !== expectedStatus) {
+    await response.body?.cancel().catch(() => {});
+    throw new UnexpectedResponseError(response.status);
+  }
+  return response;
+}
+
+export async function postCreatedJson<T>(request: KeyedRequest & { workspaceId: string }, body: unknown): Promise<T> {
+  return parseJsonResponse<T>(await sendKeyedRequest(request, "POST", "application/json", 201, body));
+}
+
+export async function* postEventStream(request: KeyedRequest & { workspaceId: string }, body: unknown) {
+  const response = await sendKeyedRequest(request, "POST", "text/event-stream", 200, body);
+  const mediaType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType !== "text/event-stream" || response.body === null) {
+    await response.body?.cancel().catch(() => {});
+    throw new UnexpectedResponseError(response.status);
+  }
+  try {
+    yield* readServerEvents(response.body);
+  } catch (error) {
+    if (isTimeoutError(error)) throw new TimeoutError(request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    throw new NetworkError("could not read the agent event stream.");
+  }
+}
+
+export async function deleteKeyedNoContent(request: Omit<KeyedRequest, "workspaceId">): Promise<void> {
+  await sendKeyedRequest(request, "DELETE", "application/json", 204);
 }

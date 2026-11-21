@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. Statement uploads return immediate import-job metadata. Receipt uploads return the accepted receipt, and `receipt show` reads its OCR result. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. Statement uploads return immediate import-job metadata. Receipt uploads return the accepted receipt, and `receipt show` reads its OCR result. The CLI can list AI providers and agent conversations, ask the workspace agent, and list or revoke MCP grants. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -51,6 +51,11 @@ Usage:
   savia import --file <path> [--format-hint csv|xlsx|qif|ofx|qfx] [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia receipt scan --file <path> [--processing savia|external_provider] [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia receipt show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]
+  savia ai provider list [--workspace <uuid>] [--output table|json|csv] [--quiet]
+  savia ai ask "<question>" [--conversation <uuid>] [--workspace <uuid>]
+  savia ai conversation list [--workspace <uuid>] [--cursor <c>] [--all] [--limit <1..200>] [--output table|json|csv] [--quiet]
+  savia mcp grant list [--cursor <c>] [--all] [--limit <1..200>] [--output table|json|csv] [--quiet]
+  savia mcp grant revoke <uuid> [--idempotency-key <uuid>] [--yes]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -86,6 +91,11 @@ Commands:
   import         Upload a statement after preview and consent.
   receipt scan   Upload a receipt for OCR after preview and consent.
   receipt show   Show a receipt and its OCR result.
+  ai provider list List supported AI providers.
+  ai ask         Ask the Savia agent; approve actions in the web or mobile app.
+  ai conversation list List agent conversations in the selected workspace.
+  mcp grant list List MCP authorization grants.
+  mcp grant revoke Revoke an MCP grant after preview and consent.
 
 Report run options:
   --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
@@ -754,6 +764,46 @@ never retried automatically. `savia receipt show <uuid>` (`transactions:read`)
 reads the receipt; OCR values are escaped for display. Confirming a receipt into
 a transaction is not a CLI command yet.
 
+### AI providers and agent conversations
+
+`savia ai provider list` uses the selected workspace and needs a CLI token with
+`workspace:admin`. It lists supported providers, their credential types, policy
+status, and available models. `--output json` prints the descriptor array;
+`--quiet` prints provider IDs only.
+
+`savia ai ask` takes one question (1–20,000 characters) as an argument. It
+creates a conversation unless `--conversation` supplies an existing UUID,
+then sends the question to that conversation. Each POST carries a separate
+UUID `Idempotency-Key`. The CLI reads the `text/event-stream` response once
+and writes assistant text to stdout and the conversation ID to stderr. Agent
+errors exit `1`; there are no automatic retries. If an action requires approval,
+approve it in the Savia web or mobile app. The CLI never decides an approval.
+
+```sh
+savia ai ask "What did I spend on groceries last month?"
+savia ai ask "What about this month?" --conversation <conversation-id>
+savia ai conversation list --all --output json
+```
+
+Both conversation commands need `reports:read` and honor `--workspace` or the
+active workspace. Conversation listing uses cursor pagination. The CLI does not
+manage AI credentials or change the default AI model.
+
+### MCP grants
+
+`savia mcp grant list` lists grants with cursor pagination. `savia mcp grant
+revoke <uuid>` previews the bodyless DELETE on stderr before prompting for
+consent; noninteractive use requires `--yes`. Revocation sends an
+`Idempotency-Key` generated as a UUID unless `--idempotency-key` is provided,
+and is never retried automatically. Neither operation sends `X-Workspace-Id`.
+Both need `workspace:admin`; `--yes` does not grant authorization. The CLI
+does not create grants.
+
+```sh
+savia mcp grant list --all --quiet
+savia mcp grant revoke <grant-id> --yes
+```
+
 ### Config
 
 `savia config` reads and writes `$XDG_CONFIG_HOME/savia/config.json`
@@ -777,7 +827,7 @@ Keys:
   (see Workspaces below); read by every workspace-scoped command as the
   fallback under `--workspace <uuid>`.
 - `output` — the default output format, one of `table`, `json`, or `csv`.
-  Read by every product command (see Output below) as the fallback under
+  Read by commands supporting structured output (see Output below) as the fallback under
   `--output`.
 
 Commands:
@@ -864,7 +914,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run`, and `import`, and `receipt scan/show` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run`, `import`, `receipt scan/show`, `ai provider list`, `ai ask`, `ai conversation list`, and `mcp grant list/revoke` are supported. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -875,7 +925,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`, and `savia import`, and `savia receipt scan/show`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`, `savia import`, `savia receipt scan/show`, `savia ai provider list`, `savia ai conversation list`, and `savia mcp grant list`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
