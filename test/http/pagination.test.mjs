@@ -3,7 +3,7 @@ import test from "node:test";
 import { collectPages, MAX_PAGES, TooManyPagesError } from "../../dist/http/pagination.mjs";
 
 function fixedPages(pages) {
-  let calls = [];
+  const calls = [];
   const fetchPage = async (options) => {
     calls.push(options);
     return pages[calls.length - 1];

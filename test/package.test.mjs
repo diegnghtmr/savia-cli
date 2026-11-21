@@ -294,7 +294,14 @@ test("package:static-audit", () => {
       .map((entry) => execFileSync("tar", ["-xOf", fixture.tarball, entry], { encoding: "utf8" }))
       .join("\n");
     assert.doesNotMatch(packed, forbidden);
-    const manifest = JSON.parse(readFileSync(join(root, "package.json")));
+    const manifest = JSON.parse(execFileSync("tar", ["-xOf", fixture.tarball, "package/package.json"]));
+    assert.equal(manifest.private, true);
+    assert.equal(manifest.license, undefined);
+    assert.equal(manifest.description, "Command-line client for the Savia API.");
+    assert.deepEqual(manifest.repository, { type: "git", url: "git+https://github.com/diegnghtmr/savia-cli.git" });
+    assert.equal(manifest.homepage, "https://github.com/diegnghtmr/savia-cli#readme");
+    assert.deepEqual(manifest.keywords, ["savia", "cli", "personal-finance"]);
+    assert.deepEqual(manifest.files, ["dist", "README.md"]);
     assert.deepEqual(manifest.dependencies ?? {}, {});
     assert.doesNotMatch(readFileSync(join(root, "pnpm-lock.yaml"), "utf8").split("\npackages:")[0], /dependencies:/);
   } finally {
@@ -381,9 +388,36 @@ test("process:network-zero-matrix", () => {
     rmSync(fixture.temp, { recursive: true, force: true });
   }
 });
+test("package:docker-recipe", () => {
+  const dockerfile = readFileSync(join(root, "Dockerfile.cli"), "utf8");
+  const [build, runtime] = dockerfile.split(/^FROM node:24\.18\.0-slim AS runtime$/m);
+  assert.match(build, /^FROM node:24\.18\.0-slim AS build$/m);
+  assert.match(build, /^COPY package\.json pnpm-lock\.yaml \.\/$/m);
+  assert.match(build, /^RUN corepack enable && pnpm install --frozen-lockfile$/m);
+  assert.match(build, /^RUN pnpm run build$/m);
+  assert.ok(runtime, "expected a separate, pinned runtime stage");
+  assert.match(runtime, /^WORKDIR \/app$/m);
+  assert.deepEqual(runtime.match(/^(?:COPY|ADD) .+$/gm), [
+    "COPY --from=build /app/dist ./dist",
+    "COPY --from=build /app/package.json ./package.json",
+  ]);
+  assert.match(runtime, /^USER node$/m);
+  assert.match(runtime, /^ENTRYPOINT \["node","\/app\/dist\/cli\.mjs"\]$/m);
+
+  const context = readFileSync(join(root, ".dockerignore"), "utf8").trim().split("\n");
+  assert.deepEqual(context, ["*", "!package.json", "!pnpm-lock.yaml", "!tsconfig.json", "!src/", "!src/**"]);
+});
+
 test("package:readme-parity", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
   assert.match(readme, /network: disabled/);
+  const help = spawnSync(process.execPath, [join(root, "dist/cli.mjs"), "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0);
+  assert.equal(help.stderr, "");
+  const usage = help.stdout.split("\nUsage:\n")[1].split("\n\n")[0];
+  const commands = Array.from(usage.matchAll(/^ {2}savia ([a-z]+(?: [a-z]+)*|--[a-z]+)/gm), ([, command]) => command);
+  const documented = Array.from(readme.matchAll(/^\| `savia ([^`]+)` \| /gm), ([, command]) => command);
+  assert.deepEqual(documented, commands);
   // T1 relaxation: the CLI now legitimately provides a single narrow slice
   // of network/API behavior (GET /health via `savia api ping`), so "network"
   // and "API" are dropped from this claim. T3 relaxation: `savia auth

@@ -90,12 +90,20 @@ test("workspace-use:ambiguous-name-lists-every-match-and-does-not-store-anything
     const fakeApi = await startFakeApi(workspacesHandler({ token: TOKEN, workspaces: [WORKSPACE_B, WORKSPACE_DUP] }));
     try {
       seedCredential(dir, fakeApi.baseUrl);
-      const result = await run(["Family"], { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: fakeApi.baseUrl });
-      assert.equal(result.status, 1);
-      assert.equal(result.stdout, "");
-      assert.match(result.stderr, /ambiguous workspace name "Family"/);
-      assert.match(result.stderr, new RegExp(WORKSPACE_B.id));
-      assert.match(result.stderr, new RegExp(WORKSPACE_DUP.id));
+      const env = { SAVIA_CONFIG_DIR: dir, SAVIA_API_URL: fakeApi.baseUrl };
+      const seed = await runCliAsync(["config", "set", "workspace_id", WORKSPACE_A.id], env);
+      assert.equal(seed.status, 0);
+      const result = await run(["Family"], env);
+      assert.deepEqual(
+        [result.status, result.stdout, result.stderr],
+        [
+          1,
+          "",
+          `Error: ambiguous workspace name "Family", matches:\n  ${WORKSPACE_B.id}  Family\n  ${WORKSPACE_DUP.id}  Family\n`,
+        ],
+      );
+      const stored = await runCliAsync(["config", "get", "workspace_id"], env);
+      assert.deepEqual([stored.status, stored.stdout, stored.stderr], [0, `${WORKSPACE_A.id}\n`, ""]);
     } finally {
       await fakeApi.close();
     }

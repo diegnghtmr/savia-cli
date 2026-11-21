@@ -913,7 +913,7 @@ for (const destination of ["same origin", "cross origin"])
           unknownOutcome(result, KEY);
         },
         {
-          reply: (req, res) => {
+          reply: (_req, res) => {
             res.writeHead(307, {
               location: destination === "same origin" ? "/redirect-target" : `${other.baseUrl}/redirect-target`,
             });

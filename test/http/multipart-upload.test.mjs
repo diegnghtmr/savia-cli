@@ -295,7 +295,7 @@ for (const status of [301, 302, 303, 307, 308])
             assert.equal(second.length, 0, "no ALL-arrival second origin request or forwarded auth/file");
           },
           {
-            reply: (req, res) => {
+            reply: (_req, res) => {
               res.writeHead(status, {
                 location: destination === "same origin" ? "/redirect-target" : `${other.baseUrl}/redirect-target`,
               });

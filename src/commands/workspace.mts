@@ -1,7 +1,7 @@
 import type { CommandResult } from "../command-result.mjs";
 import { MissingFlagValueError, UnknownFlagError } from "../cli/args.mjs";
 import { InvalidOutputFlagError, parseProductArgs } from "../cli/product-args.mjs";
-import { type OutputFormat } from "../config/schema.mjs";
+import type { OutputFormat } from "../config/schema.mjs";
 import { getConfigValue, setConfigValue } from "../config/store.mjs";
 import { isCredentialExpired, resolveApiToken } from "../credentials/resolve-token.mjs";
 import { NoActiveWorkspaceError } from "../http/authenticated-request.mjs";

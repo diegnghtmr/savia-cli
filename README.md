@@ -4,11 +4,108 @@ Local executable and thin client of the Savia API. Account listing, creation, me
 
 ## Install
 
+### From source
+
+From the repository root, use Node.js 24.18.0 and the pnpm version pinned in
+`package.json` (11.15.1). The build uses a locally cached Corepack release of
+pnpm and a pnpm store populated with the locked development dependencies:
+
 ```sh
-pnpm add -g savia-cli
+export COREPACK_ENABLE_NETWORK=0
+corepack enable
+pnpm install --offline --frozen-lockfile
+pnpm run build
+node dist/cli.mjs --help
 ```
 
+### From a local tarball
+
+After building from source, package the current version and install it locally
+with npm:
+
+```sh
+npm pack
+npm install --offline --global ./savia-cli-0.1.0.tgz
+savia --version
+```
+
+The tarball contains the compiled `dist/`, this README, and the package
+manifest; it has no runtime dependencies. `"private": true` prevents registry
+publication but does not prevent local packaging or installation. The repository
+provides no license file or package license declaration.
+
+### Docker usage
+
+`Dockerfile.cli` defines a non-root runtime recipe. The base image is pinned
+by the `node:24.18.0-slim` tag, not by digest; no registry lookup was performed.
+This repository does not build or publish an image. If an authorized
+`savia-cli:0.1.0` image is already present locally, use `--pull=never` to prevent
+a registry pull. The example uses Linux host networking so the container can
+reach a local API on host loopback:
+
+```sh
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/savia-docker"
+mkdir -p "$config_dir"
+chmod 700 "$config_dir"
+docker run --pull=never --rm -it --network host \
+  --env SAVIA_API_URL=http://127.0.0.1:3000 \
+  --env SAVIA_CONFIG_DIR=/config \
+  --mount "type=bind,source=$config_dir,target=/config" \
+  savia-cli:0.1.0 api ping
+```
+
+Create a dedicated config directory owned and writable by the image's non-root
+`node` user (UID 1000). The mount persists the config and file-backed
+credentials across runs. The image does not include a system keychain tool, so
+credentials stored inside it use the unencrypted file backend; protect the
+mounted directory. Host networking is not available in all Docker setups; if
+you use a different network, choose a reachable local HTTPS API URL rather than
+using plain HTTP for a non-loopback hostname.
+
 ## Commands
+
+| Command | What it does |
+| --- | --- |
+| `savia --help` | Show usage and options. |
+| `savia --version` | Print the installed version. |
+| `savia doctor` | Show local runtime diagnostics without networking. |
+| `savia api ping` | Check API health. |
+| `savia config get` | Print a stored setting. |
+| `savia config set` | Store a setting. |
+| `savia config unset` | Remove a setting. |
+| `savia config list` | List stored settings. |
+| `savia config path` | Print the active config path. |
+| `savia auth status` | Check authentication. |
+| `savia auth logout` | Remove the local credential for the active API. |
+| `savia auth login` | Authorize the CLI using a device code. |
+| `savia workspace list` | List visible workspaces. |
+| `savia workspace use` | Set the active workspace by ID or exact name. |
+| `savia workspace show` | Show the active workspace or a workspace by ID. |
+| `savia account list` | List accounts. |
+| `savia account create` | Create an account after preview and consent. |
+| `savia account update` | Update account metadata after preview and consent. |
+| `savia account close` | Close an account after preview and consent. |
+| `savia transaction list` | List or filter transactions. |
+| `savia transaction add` | Add a transaction after preview and consent. |
+| `savia transaction update` | Update a transaction after preview and consent. |
+| `savia transaction void` | Void a transaction with a reason after preview and consent. |
+| `savia transfer create` | Create a transfer after preview and consent. |
+| `savia transfer exchange` | Exchange currencies after preview and consent. |
+| `savia budget show` | Show a budget by ID. |
+| `savia budget allocate` | Write allocations after preview and consent. |
+| `savia fund contribute` | Contribute to a fund after preview and consent. |
+| `savia report run` | Create a report run, with optional waiting. |
+| `savia report export` | Create export-job metadata, with optional waiting; no file download. |
+| `savia forecast balance` | Create forecast-job metadata, with optional waiting. |
+| `savia scenario run` | Run a scenario and print its result. |
+| `savia import` | Upload a statement and print the import-job metadata. |
+| `savia receipt scan` | Upload a receipt for OCR. |
+| `savia receipt show` | Show a receipt and its OCR result. |
+| `savia ai provider list` | List supported AI providers. |
+| `savia ai ask` | Ask the workspace agent; approve actions in the web or mobile app. |
+| `savia ai conversation list` | List agent conversations. |
+| `savia mcp grant list` | List MCP authorization grants. |
+| `savia mcp grant revoke` | Revoke an MCP grant after preview and consent. |
 
 `savia --help` prints:
 
@@ -861,14 +958,17 @@ backend is chosen at runtime and never depends on an npm package:
 - **Windows** — Windows Credential Manager via a small PowerShell script
   (P/Invoke against `advapi32.dll`), when `powershell.exe`/`pwsh` is on
   `PATH`. The token travels on the child process's stdin, never argv or an
-  environment variable. This backend has no automated test coverage (this
-  repository's CI runs on Linux only); see OPEN ISSUES in the T3 delivery
-  record before relying on it.
+  environment variable. Linux tests use a fake PowerShell to check exit-code
+  handling; native Windows Credential Manager and P/Invoke remain unverified.
+  A missing credential is reported as not authenticated; a keychain read or
+  PowerShell failure is reported as an error instead.
 - **macOS** — not implemented. `security add-generic-password -w` reads its
   value from `/dev/tty` when no value is given (never stdin), and otherwise
   requires the token as a literal argument that any process owned by the
-  same user can read via `ps`. Every invocation on macOS therefore uses the
-  file backend below, with the same unencrypted-storage warning.
+  same user can read via `ps`. The `security -i` batch mode has not been
+  verified to keep secrets out of exposed command text and is not used.
+  Automatic backend selection falls back to the file store below; explicitly
+  requesting the keychain fails.
 - **Fallback (any platform)** — an unencrypted `credentials.json` file next
   to `config.json` (same directory, `0600`, atomic write). Used whenever no
   OS keychain tool is available; a `Warning: ...` line is printed to stderr
@@ -878,7 +978,9 @@ backend is chosen at runtime and never depends on an npm package:
 
 `SAVIA_CREDENTIAL_STORE=keychain|file` overrides backend selection.
 `keychain` fails clearly if no keychain backend exists on this platform
-instead of silently falling back.
+instead of silently falling back. Keychain failures show the helper's exit
+status and, when available, the first nonempty line that does not contain a
+credential token.
 
 Commands:
 
@@ -890,7 +992,9 @@ Commands:
   nothing stored, a locally expired token, or a live `401` from the API.
 - `savia auth logout` — removes the stored credential for the current API
   base URL. Idempotent (logging out twice, or with nothing stored, still
-  exits `0`). `docs/savia-openapi.yaml` has no CLI-token revocation
+  exits `0`). If reading the credential fails but deletion succeeds, the CLI
+  prints `Logged out`, not `Already logged out`, because it could not confirm
+  the credential was absent. `docs/savia-openapi.yaml` has no CLI-token revocation
   endpoint today (only AI credentials, workspace invitations, and MCP
   grants have one), so this only ever deletes the local credential.
 - `savia auth login [--scope <scope>]...` — OAuth-style device
@@ -910,17 +1014,14 @@ Commands:
   `SaviaScope` values in `docs/savia-openapi.yaml`; with none given, it
   requests the four read scopes (`accounts:read`, `transactions:read`,
   `budgets:read`, `reports:read`) rather than the contract's own default
-  of no scopes at all.
+  of no scopes at all. Transient polling failures back off without shortening
+  the current interval, including one raised by `slow_down` or `Retry-After`.
+  If the next poll would be after expiry, the CLI stops at the expiry deadline
+  with exit `5` rather than waiting out the full interval.
 
-Only `--help`, `--version`, `doctor`, `api ping`, `config
-get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run`, `import`, `receipt scan/show`, `ai provider list`, `ai ask`, `ai conversation list`, and `mcp grant list/revoke` are supported. Other invocations print the generic usage error to
-stderr and exit `2`; internal failures print a generic error and exit `1`;
-"not authenticated" (see `auth status` above) exits `3`; `auth login`
-additionally exits `4` when the device authorization was denied, `5` when it
-expired before approval, and `130` when cancelled with Ctrl+C. Successful
-commands exit `0`; a paginated list prints a next cursor to stderr when applicable. See Output and exit codes below for the
-full table (`6`-`10`), which every networked command shares.
+Unrecognized commands print a usage error to stderr and exit `2`. Recognized
+commands may return their own validation errors; `auth login` exits `1` for
+invalid local flags or scope values. See the exit-code table below.
 
 ### Output and exit codes
 
@@ -953,15 +1054,16 @@ and `savia account list/create/update/close`, plus `savia transaction list/add/u
 A `application/problem+json` error from the API is printed as `Error:
 <title>: <detail> (code <code>, trace <traceId>)` (the trailing `: <detail>`
 is omitted when the response has none), with the required scope appended
-when a `403` body names one, and maps to an exit code from this table
-(defined once here, used by every command):
+when a `403` body names one. Commands using the shared API error mapper use
+the HTTP mappings below; local failures and command-specific outcomes use the
+remaining codes:
 
 | Exit | Meaning |
 | --- | --- |
 | `0` | Success |
 | `1` | Generic failure |
 | `2` | Invalid invocation |
-| `3` | Not authenticated |
+| `3` | Missing or locally expired credentials, or an authenticated API request rejected with `401` |
 | `4` | Device authorization denied (`auth login` only) |
 | `5` | Device authorization expired/timed out (`auth login` only) |
 | `6` | Forbidden (`403`, e.g. missing CLI scope) |

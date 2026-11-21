@@ -175,7 +175,7 @@ test("poll: hanging GET receives local cancellation; no backend mutation", async
   const h = harness({
     signal: controller.signal,
     get: ({ signal }) =>
-      new Promise((resolve, reject) => {
+      new Promise((_resolve, reject) => {
         h.calls.push(1);
         observedSignal = signal;
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -201,7 +201,7 @@ test("poll: injected deadline cancels hanging GET rather than granting a fresh r
       };
     },
     get: ({ signal, timeoutMs }) =>
-      new Promise((resolve, reject) => {
+      new Promise((_resolve, reject) => {
         assert.equal(timeoutMs, 200);
         h.calls.push(1);
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });

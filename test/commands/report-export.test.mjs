@@ -691,7 +691,7 @@ for (const failure of ["timeout", "socket drop"])
         assert.match(result.stderr, /timeout|timed out|could not reach/i);
       },
       {
-        reply: (req, res) => {
+        reply: (req, _res) => {
           if (failure === "socket drop") req.socket.destroy();
         },
       },
@@ -724,7 +724,7 @@ for (const terminal of ["completed", "failed"])
       },
       {
         input: { format: "csv", resourceId: WORKSPACE },
-        reply: (req, res, count) => {
+        reply: (_req, res, count) => {
           arrivals.push(performance.now());
           respond(
             res,
@@ -754,7 +754,7 @@ for (const [status, exit] of HTTP_EXITS)
         }
       },
       {
-        reply: (req, res, count) =>
+        reply: (_req, res, count) =>
           respond(
             res,
             count === 1
@@ -781,7 +781,7 @@ test("export: malformed GET retains last validated processing metadata", () =>
       assert.ok(result.stderr.includes(RECOVERY));
     },
     {
-      reply: (req, res, count) =>
+      reply: (_req, res, count) =>
         respond(
           res,
           count === 1 ? JOB : count === 2 ? { ...JOB, status: "processing" } : { ...JOB, progress: 50 },
@@ -804,7 +804,7 @@ for (const [status, responseRaw] of [
         assert.ok(result.stderr.includes(RECOVERY));
       },
       {
-        reply: (req, res, count) => {
+        reply: (_req, res, count) => {
           if (count === 1) respond(res, JOB, 202);
           else {
             res.writeHead(status, { "content-type": "application/json" });
@@ -851,7 +851,7 @@ for (const interruptOnGet of [1, 2])
         },
         {
           interruptOnGet,
-          reply: (req, res, count) =>
+          reply: (_req, res, count) =>
             respond(res, count === 1 ? JOB : { ...JOB, status: "processing" }, count === 1 ? 202 : 200),
         },
       ),
