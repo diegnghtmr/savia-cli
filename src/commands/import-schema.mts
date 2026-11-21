@@ -77,7 +77,7 @@ export function isImportJob(value: unknown): value is ImportJob {
 }
 
 /** Display escaping only: every string remains valid raw API filename metadata. */
-function escapeControls(text: string): string {
+export function escapeControls(text: string): string {
   return Array.from(text, (char) => {
     const code = char.charCodeAt(0);
     const unsafe =

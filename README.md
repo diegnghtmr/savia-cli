@@ -1,6 +1,6 @@
 # Savia CLI
 
-Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. Statement uploads return immediate import-job metadata. It does not provide identity or SDK behavior.
+Local executable and thin client of the Savia API. Account listing, creation, metadata updates, and close are available. Transaction listing, creation, updates, and void are available. Transfer creation and currency exchange are available. Budget show and allocation writes are available. Fund contributions, report runs, export-job metadata creation, balance-forecast Job metadata, and synchronous scenario runs are available. Statement uploads return immediate import-job metadata. Receipt uploads return the accepted receipt, and `receipt show` reads its OCR result. It does not provide identity or SDK behavior.
 
 ## Install
 
@@ -49,6 +49,8 @@ Usage:
   savia forecast balance --input <file> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--wait] [--output table|json|csv] [--quiet]
   savia scenario run <scenarioId> [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
   savia import --file <path> [--format-hint csv|xlsx|qif|ofx|qfx] [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
+  savia receipt scan --file <path> [--processing savia|external_provider] [--workspace <uuid>] [--idempotency-key <uuid>] [--yes] [--output table|json|csv] [--quiet]
+  savia receipt show <uuid> [--workspace <uuid>] [--output table|json|csv] [--quiet]
 
 Commands:
   doctor         Show local runtime diagnostics.
@@ -82,6 +84,8 @@ Commands:
   forecast balance Create forecast job metadata after preview and consent.
   scenario run   Run a scenario after preview and consent.
   import         Upload a statement after preview and consent.
+  receipt scan   Upload a receipt for OCR after preview and consent.
+  receipt show   Show a receipt and its OCR result.
 
 Report run options:
   --wait         Poll every 1s for up to 120s after acceptance; cancellation is local only.
@@ -724,6 +728,32 @@ workspace and API for manual recovery; do not infer safe replay, exactly-once
 execution or server cancellation. Backend replay availability, authorization,
 import lifecycle and production readiness remain unproven by local CLI behavior.
 
+### Receipts: upload once, read the OCR result later
+
+`savia receipt scan --file <path>` sends one authenticated, workspace-scoped
+multipart `POST /v1/receipts` with an `Idempotency-Key` (generated as a UUID
+unless `--idempotency-key` is given). CLI tokens need `transactions:write`.
+The same upload policy as `savia import` applies: regular files only, no
+symlinks, at most 20 MiB, read once before the metadata-only preview on stderr.
+
+`--processing savia|external_provider` sends `processingPreference`; when it is
+omitted the API default (`savia`) applies. `device_result` is not offered
+because the CLI never produces on-device OCR output.
+
+```sh
+savia receipt scan --file ticket.jpg
+savia receipt scan --file ticket.jpg --yes --quiet   # prints the receipt ID
+savia receipt show <receipt-id>                       # status and OCR fields
+```
+
+The command returns the accepted receipt (columns `ID STATUS FILE LOCATION
+MERCHANT TOTAL CREATED AT`) without waiting for OCR. A `failed` receipt prints
+`Error: receipt processing failed.` and exits `1`. API problems use the stable
+exit codes; an uncertain outcome after dispatch prints the key to retain and is
+never retried automatically. `savia receipt show <uuid>` (`transactions:read`)
+reads the receipt; OCR values are escaped for display. Confirming a receipt into
+a transaction is not a CLI command yet.
+
 ### Config
 
 `savia config` reads and writes `$XDG_CONFIG_HOME/savia/config.json`
@@ -834,7 +864,7 @@ Commands:
 
 Only `--help`, `--version`, `doctor`, `api ping`, `config
 get/set/unset/list/path`, `auth status/logout/login`, and `workspace
-list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run`, and `import` succeed. Other invocations print the generic usage error to
+list/use/show`, `account list/create/update/close`, and `transaction list/add/update/void`, and `transfer create/exchange`, and `budget show/allocate`, and `fund contribute`, and `report run/export`, and `forecast balance`, and `scenario run`, and `import`, and `receipt scan/show` succeed. Other invocations print the generic usage error to
 stderr and exit `2`; internal failures print a generic error and exit `1`;
 "not authenticated" (see `auth status` above) exits `3`; `auth login`
 additionally exits `4` when the device authorization was denied, `5` when it
@@ -845,7 +875,7 @@ full table (`6`-`10`), which every networked command shares.
 ### Output and exit codes
 
 Every product command past `auth`/`config` (`savia workspace list/use/show`
-and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`, and `savia import`) shares the same small flag/rendering layer:
+and `savia account list/create/update/close`, plus `savia transaction list/add/update/void`, `savia transfer create/exchange`, `savia budget show/allocate`, and `savia fund contribute`, and `savia report run/export`, and `savia forecast balance`, and `savia scenario run`, and `savia import`, and `savia receipt scan/show`) shares the same small flag/rendering layer:
 
 - `--output table|json|csv` — selects the renderer for a successful result;
   default is config `output`, else `table`. Table is aligned columns with a
