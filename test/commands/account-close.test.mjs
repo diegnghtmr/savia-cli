@@ -29,19 +29,6 @@ async function fixture(fn, { config = { workspace_id: WORKSPACE }, credential = 
   const api = await startFakeApi(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    // Only reuse the previously proven empty-body, unauthenticated Go root probe shape.
-    if (
-      req.method === "GET" &&
-      req.url === "/" &&
-      body === "" &&
-      req.headers["user-agent"] === "Go-http-client/1.1" &&
-      req.headers.authorization === undefined &&
-      req.headers["x-workspace-id"] === undefined
-    ) {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
     requests.push({ method: req.method, path: req.url, body, headers: req.headers, preview });
     if (reply) return reply(req, res, requests);
     res.writeHead(200, { "content-type": "application/json" });

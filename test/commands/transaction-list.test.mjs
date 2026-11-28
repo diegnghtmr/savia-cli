@@ -45,26 +45,11 @@ const terminal = (items = [TRANSACTION]) => ({ items, pageInfo: { hasNextPage: f
 async function fixture(fn, { reply = () => terminal(), config = { workspace_id: WORKSPACE }, credential = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "savia-transaction-list-"));
   const requests = [];
-  const rootProbes = [];
   const api = await startFakeApi((req, res) => {
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString("utf8");
-      // Only the previously observed empty, unauthenticated Go root GET is excluded.
-      if (
-        req.method === "GET" &&
-        req.url === "/" &&
-        body === "" &&
-        req.headers["user-agent"] === "Go-http-client/1.1" &&
-        req.headers.authorization === undefined &&
-        req.headers["x-workspace-id"] === undefined
-      ) {
-        rootProbes.push(req.url);
-        res.writeHead(404);
-        res.end();
-        return;
-      }
       requests.push({ method: req.method, url: req.url, headers: req.headers, body });
       const response = reply(requests.length, req);
       if (response.drop) {
@@ -99,7 +84,7 @@ async function fixture(fn, { reply = () => terminal(), config = { workspace_id: 
         LC_ALL: "en_US.UTF-8",
         ...env,
       });
-    await fn({ run, requests, rootProbes, dir, apiUrl: api.baseUrl });
+    await fn({ run, requests, rootProbes: api.rootProbes, dir, apiUrl: api.baseUrl });
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });

@@ -831,7 +831,7 @@ test("transfer-exchange consent primitive: failed preview permits zero callbacks
   );
   assert.equal(writes, 0);
 });
-test("transfer-exchange: fixture retains all root/authenticated traffic and malformed mutations", () =>
+test("transfer-exchange: fixture isolates only the port probe and retains root traffic and malformed mutations", () =>
   fixture(async ({ apiUrl, requests }) => {
     const shapes = [
       { method: "GET", headers: { "user-agent": "Go-http-client/1.1" } },
@@ -841,12 +841,15 @@ test("transfer-exchange: fixture retains all root/authenticated traffic and malf
       { method: "DELETE", headers: { "user-agent": "Go-http-client/1.1" } },
       { method: "GET", path: ROUTE, headers: { "user-agent": "savia-cli/test" } },
     ];
+    const statuses = [];
     for (const { path = "/", ...shape } of shapes) {
       const response = await fetch(`${apiUrl}${path}`, shape);
+      statuses.push(response.status);
       await response.text();
     }
+    assert.deepEqual(statuses, [404, ...shapes.slice(1).map(() => 201)]);
     assert.deepEqual(
       requests.map(({ method, path, body }) => ({ method, path, body })),
-      shapes.map(({ method, path = "/", body = "" }) => ({ method, path, body })),
+      shapes.slice(1).map(({ method, path = "/", body = "" }) => ({ method, path, body })),
     );
   }));
