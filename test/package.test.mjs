@@ -216,6 +216,7 @@ test("package:static-audit", () => {
     assert.match(readFileSync(join(root, "test/network-sentinel.mjs"), "utf8"), /network blocked/);
     const entries = execFileSync("tar", ["-tf", fixture.tarball], { encoding: "utf8" }).trim().split("\n").sort();
     assert.deepEqual(entries, [
+      "package/LICENSE",
       "package/README.md",
       "package/dist/cli.mjs",
       "package/dist/cli/args.mjs",
@@ -288,6 +289,13 @@ test("package:static-audit", () => {
       "package/dist/output/render.mjs",
       "package/dist/scopes.mjs",
       "package/dist/version.mjs",
+      "package/docs/authentication.md",
+      "package/docs/commands.md",
+      "package/docs/configuration.md",
+      "package/docs/finance.md",
+      "package/docs/installation.md",
+      "package/docs/jobs-and-integrations.md",
+      "package/docs/output.md",
       "package/package.json",
     ]);
     const packed = entries
@@ -296,12 +304,12 @@ test("package:static-audit", () => {
     assert.doesNotMatch(packed, forbidden);
     const manifest = JSON.parse(execFileSync("tar", ["-xOf", fixture.tarball, "package/package.json"]));
     assert.equal(manifest.private, true);
-    assert.equal(manifest.license, undefined);
+    assert.equal(manifest.license, "MIT");
     assert.equal(manifest.description, "Command-line client for the Savia API.");
     assert.deepEqual(manifest.repository, { type: "git", url: "git+https://github.com/diegnghtmr/savia-cli.git" });
     assert.equal(manifest.homepage, "https://github.com/diegnghtmr/savia-cli#readme");
     assert.deepEqual(manifest.keywords, ["savia", "cli", "personal-finance"]);
-    assert.deepEqual(manifest.files, ["dist", "README.md"]);
+    assert.deepEqual(manifest.files, ["dist", "README.md", "docs"]);
     assert.deepEqual(manifest.dependencies ?? {}, {});
     assert.doesNotMatch(readFileSync(join(root, "pnpm-lock.yaml"), "utf8").split("\npackages:")[0], /dependencies:/);
   } finally {
@@ -411,40 +419,38 @@ test("package:docker-recipe", () => {
 test("package:readme-parity", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
   assert.match(readme, /network: disabled/);
+  assert.match(readme, /\]\(docs\/commands\.md\)/);
+  const reference = readFileSync(join(root, "docs/commands.md"), "utf8");
   const help = spawnSync(process.execPath, [join(root, "dist/cli.mjs"), "--help"], { encoding: "utf8" });
   assert.equal(help.status, 0);
   assert.equal(help.stderr, "");
   const usage = help.stdout.split("\nUsage:\n")[1].split("\n\n")[0];
   const commands = Array.from(usage.matchAll(/^ {2}savia ([a-z]+(?: [a-z]+)*|--[a-z]+)/gm), ([, command]) => command);
-  const documented = Array.from(readme.matchAll(/^\| `savia ([^`]+)` \| /gm), ([, command]) => command);
+  const documented = Array.from(reference.matchAll(/^\| `savia ([^`]+)` \| /gm), ([, command]) => command);
   assert.deepEqual(documented, commands);
-  // T1 relaxation: the CLI now legitimately provides a single narrow slice
-  // of network/API behavior (GET /health via `savia api ping`), so "network"
-  // and "API" are dropped from this claim. T3 relaxation: `savia auth
-  // status`/`savia auth logout` (D4) make authentication a genuine part of
-  // this CLI now, so "authentication" is dropped too. T5 relaxation: `savia
-  // workspace list/use/show` make workspace behavior genuine too. T6a
-  // adds reads; T6b/T6c add creation, metadata updates, and close.
-  assert.match(readme, /Account listing, creation, metadata updates, and close are available/);
-  assert.match(readme, /does not provide identity or SDK behavior/);
-  assert.match(readme, /savia account list/);
-  assert.match(readme, /savia transaction list/);
-  assert.match(readme, /savia transaction add --input/);
-  assert.match(readme, /Transaction listing, creation, updates, and void are available/);
-  assert.match(readme, /savia transaction void <id> --input/);
-  assert.match(readme, /Transfer creation and currency exchange are available/);
-  assert.match(readme, /savia transfer exchange --input/);
-  assert.match(readme, /savia budget show <uuid>/);
-  assert.match(readme, /savia scenario run <scenarioId>/);
-  assert.match(readme, /savia import --file <path>/);
-  assert.match(readme, /savia transfer create --input/);
-  assert.match(readme, /savia transaction update <id> --input/);
-  assert.match(readme, /preserve their original timestamp and offset/);
-  assert.match(readme, /savia api ping/);
-  assert.match(readme, /savia auth status/);
-  assert.match(readme, /savia auth login/);
-  assert.match(readme, /savia auth logout/);
-  assert.match(readme, /savia workspace list/);
-  assert.match(readme, /savia workspace use/);
-  assert.match(readme, /savia workspace show/);
+  const documentedHelp = reference.match(/```text\n(Savia CLI\n[\s\S]*?)```/)?.[1];
+  assert.equal(documentedHelp, help.stdout);
+  assert.match(reference, /Account listing, creation, metadata updates, and close are available/);
+  assert.match(reference, /does not provide identity or SDK behavior/);
+  assert.match(reference, /savia account list/);
+  assert.match(reference, /savia transaction list/);
+  assert.match(reference, /savia transaction add --input/);
+  assert.match(reference, /Transaction listing, creation, updates, and void are available/);
+  assert.match(reference, /savia transaction void <id> --input/);
+  assert.match(reference, /Transfer creation and currency exchange are available/);
+  assert.match(reference, /savia transfer exchange --input/);
+  assert.match(reference, /savia budget show <uuid>/);
+  assert.match(reference, /savia scenario run <scenarioId>/);
+  assert.match(reference, /savia import --file <path>/);
+  assert.match(reference, /savia transfer create --input/);
+  assert.match(reference, /savia transaction update <id> --input/);
+  const finance = readFileSync(join(root, "docs/finance.md"), "utf8");
+  assert.match(finance, /preserve their original timestamp and offset/);
+  assert.match(reference, /savia api ping/);
+  assert.match(reference, /savia auth status/);
+  assert.match(reference, /savia auth login/);
+  assert.match(reference, /savia auth logout/);
+  assert.match(reference, /savia workspace list/);
+  assert.match(reference, /savia workspace use/);
+  assert.match(reference, /savia workspace show/);
 });
