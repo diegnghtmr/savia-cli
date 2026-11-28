@@ -2,6 +2,7 @@
   "name": "savia-cli",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Command-line client for the Savia API.",
   "repository": {
     "type": "git",
@@ -23,7 +24,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "docs"
   ],
   "scripts": {
     "format": "biome format --write .",

@@ -43,19 +43,6 @@ async function fixture(
   const api = await startFakeApi(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    // Reuse only the precisely observed fixture probe exclusion; never hide writes.
-    if (
-      req.method === "GET" &&
-      req.url === "/" &&
-      body === "" &&
-      req.headers["user-agent"] === "Go-http-client/1.1" &&
-      req.headers.authorization === undefined &&
-      req.headers["x-workspace-id"] === undefined
-    ) {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
     requests.push({ method: req.method, path: req.url, body, headers: req.headers, preview });
     if (reply) return reply(req, res, requests);
     res.writeHead(200, { "content-type": "application/json" });

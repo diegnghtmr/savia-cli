@@ -1,5 +1,19 @@
 import { createServer } from "node:http";
 
+const PROBE_USER_AGENT = "Go-http-client/1.1";
+
+export function isRootProbe({ method, url, headers }) {
+  return (
+    method === "GET" &&
+    url === "/" &&
+    headers["user-agent"] === PROBE_USER_AGENT &&
+    headers.authorization === undefined &&
+    headers["x-workspace-id"] === undefined &&
+    headers["transfer-encoding"] === undefined &&
+    (headers["content-length"] === undefined || headers["content-length"] === "0")
+  );
+}
+
 /**
  * An in-process loopback fake API for black-box CLI tests. It always binds
  * to 127.0.0.1 on a random free port, never touches the real network, and is
@@ -8,7 +22,18 @@ import { createServer } from "node:http";
  * @param {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => void} handler
  */
 export async function startFakeApi(handler, host = "127.0.0.1") {
-  const server = createServer(handler);
+  const rootProbes = [];
+  const server = createServer((req, res) => {
+    // Local port discovery can send this Go HTTP probe as soon as a fixture listens.
+    // Record it separately so it cannot consume a scripted reply or inflate CLI counts.
+    if (isRootProbe(req)) {
+      rootProbes.push({ method: req.method, path: req.url, body: "", userAgent: PROBE_USER_AGENT });
+      res.writeHead(404, { connection: "close" });
+      res.end();
+      return;
+    }
+    handler(req, res);
+  });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, host, resolve);
@@ -17,6 +42,7 @@ export async function startFakeApi(handler, host = "127.0.0.1") {
   const hostForUrl = host.includes(":") ? `[${host}]` : host;
   return {
     baseUrl: `http://${hostForUrl}:${port}`,
+    rootProbes,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

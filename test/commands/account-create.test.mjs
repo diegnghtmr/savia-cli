@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { startFakeApi } from "../support/fake-api.mjs";
+import { isRootProbe, startFakeApi } from "../support/fake-api.mjs";
 import { runCliAsync, spawnCli } from "../support/run-cli.mjs";
 
 const TOKEN = `svt_${"a".repeat(43)}`;
@@ -111,39 +111,16 @@ test("create: timeout never retries an uncertain write", () =>
     { reply: () => {} },
   ));
 
-// Only the captured unauthenticated, empty-body Go root GET is a probe.
-// Everything else still reaches JSON.parse, including malformed mutations.
-function parseFixtureBody(req, body) {
-  if (
-    req.method === "GET" &&
-    req.url === "/" &&
-    body === "" &&
-    req.headers["user-agent"] === "Go-http-client/1.1" &&
-    req.headers.authorization === undefined &&
-    req.headers["x-workspace-id"] === undefined
-  )
-    return undefined;
-  return JSON.parse(body);
-}
-
 async function fixture(fn, { input = INPUT, raw, config = { workspace_id: WORKSPACE }, token = TOKEN, reply } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "savia-create-"));
   const requests = [];
   const observed = [];
-  const rootProbes = [];
   let stderr = "";
   const api = await startFakeApi(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     observed.push({ method: req.method, path: req.url, body, userAgent: req.headers["user-agent"] });
-    const parsed = parseFixtureBody(req, body);
-    if (parsed === undefined) {
-      rootProbes.push(observed.at(-1));
-      res.writeHead(404);
-      res.end();
-      return;
-    }
-    requests.push({ method: req.method, url: req.url, headers: req.headers, body: parsed, preview: stderr });
+    requests.push({ method: req.method, url: req.url, headers: req.headers, body: JSON.parse(body), preview: stderr });
     if (reply) return reply(req, res, requests);
     res.writeHead(201, { "content-type": "application/json" });
     res.end(JSON.stringify(ACCOUNT));
@@ -174,7 +151,7 @@ async function fixture(fn, { input = INPUT, raw, config = { workspace_id: WORKSP
         child.on("error", reject);
         child.on("close", (status) => resolve({ status, stdout, stderr }));
       });
-    await fn({ run, live, requests, observed, rootProbes, path, dir, apiUrl: api.baseUrl });
+    await fn({ run, live, requests, observed, rootProbes: api.rootProbes, path, dir, apiUrl: api.baseUrl });
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });
@@ -183,19 +160,15 @@ async function fixture(fn, { input = INPUT, raw, config = { workspace_id: WORKSP
 
 test("create: observed Go root probe is rejected before JSON parsing and never counted as a write", () =>
   fixture(async ({ run, requests, observed, rootProbes, apiUrl }) => {
-    try {
-      const response = await fetch(`${apiUrl}/`, {
-        headers: { "user-agent": "Go-http-client/1.1" },
-        signal: AbortSignal.timeout(1000),
-      });
-      assert.equal(response.status, 404);
-      await response.text();
-    } finally {
-      const probe = observed.find((request) => request.path === "/");
-      assert.deepEqual(probe, { method: "GET", path: "/", body: "", userAgent: "Go-http-client/1.1" });
-    }
-    assert.equal(requests.length, 0);
-    assert.ok(rootProbes.length >= 1);
+    const response = await fetch(`${apiUrl}/`, {
+      headers: { "user-agent": "Go-http-client/1.1" },
+      signal: AbortSignal.timeout(1000),
+    });
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), "");
+    assert.deepEqual(rootProbes[0], { method: "GET", path: "/", body: "", userAgent: "Go-http-client/1.1" });
+    assert.deepEqual(observed, []);
+    assert.deepEqual(requests, []);
     const result = await run(["--yes", "--output", "json"]);
     assert.equal(result.status, 0);
     assert.deepEqual(JSON.parse(result.stdout), ACCOUNT);
@@ -242,24 +215,17 @@ test("create: probe isolation preserves mutations and unexpected routes in reque
 
 test("create: probe predicate cannot suppress authenticated/CLI-like GETs or malformed mutations", () => {
   const base = { method: "GET", url: "/", headers: { "user-agent": "Go-http-client/1.1" } };
-  assert.equal(parseFixtureBody(base, ""), undefined);
+  assert.equal(isRootProbe(base), true);
   const retained = [
     { ...base, headers: { ...base.headers, authorization: `Bearer ${TOKEN}` } },
     { ...base, headers: { ...base.headers, "x-workspace-id": WORKSPACE } },
+    { ...base, headers: { ...base.headers, "content-length": "1" } },
+    { ...base, headers: { ...base.headers, "transfer-encoding": "chunked" } },
     { ...base, headers: { "user-agent": "savia-cli/test" } },
     { ...base, url: "/v1/accounts" },
     ...["POST", "PATCH", "DELETE"].map((method) => ({ ...base, method })),
   ];
-  for (const request of retained) {
-    assert.throws(() => parseFixtureBody(request, ""), {
-      name: "SyntaxError",
-      message: "Unexpected end of JSON input",
-    });
-    assert.throws(() => parseFixtureBody(request, "{"), SyntaxError);
-    assert.deepEqual(parseFixtureBody(request, JSON.stringify(INPUT)), INPUT);
-  }
-  assert.throws(() => parseFixtureBody(base, "{"), SyntaxError);
-  assert.deepEqual(parseFixtureBody(base, JSON.stringify(INPUT)), INPUT);
+  for (const request of retained) assert.equal(isRootProbe(request), false);
 });
 
 test("create: missing input is an invocation error", () =>

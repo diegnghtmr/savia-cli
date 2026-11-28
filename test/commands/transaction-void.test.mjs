@@ -34,26 +34,11 @@ async function fixture(
 ) {
   const dir = mkdtempSync(join(tmpdir(), "savia-transaction-void-"));
   const requests = [];
-  const rootProbes = [];
   const stderrPath = join(dir, "preview.log");
   let fileBacked = false;
   const api = await startFakeApi(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    // Exclude only the established empty, unauthenticated Go root GET shape.
-    if (
-      req.method === "GET" &&
-      req.url === "/" &&
-      body === "" &&
-      req.headers["user-agent"] === "Go-http-client/1.1" &&
-      req.headers.authorization === undefined &&
-      req.headers["x-workspace-id"] === undefined
-    ) {
-      rootProbes.push(req.url);
-      res.writeHead(404);
-      res.end();
-      return;
-    }
     requests.push({
       method: req.method,
       path: req.url,
@@ -118,7 +103,7 @@ async function fixture(
         closeSync(fd);
       }
     };
-    await fn({ run, invoke, recorded, requests, rootProbes, path, dir, apiUrl: api.baseUrl });
+    await fn({ run, invoke, recorded, requests, rootProbes: api.rootProbes, path, dir, apiUrl: api.baseUrl });
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });

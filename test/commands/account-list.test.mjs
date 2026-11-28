@@ -210,31 +210,12 @@ function fixtureDiagnostics() {
 }
 
 // Local handler keeps this slice independent of the shared fake API surfaces.
-async function fixture(
-  fn,
-  { reply = () => terminal(), config = { workspace_id: WORKSPACE }, credential = true, isolateRootProbes = false } = {},
-) {
+async function fixture(fn, { reply = () => terminal(), config = { workspace_id: WORKSPACE }, credential = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "savia-account-list-"));
   const requests = [];
-  const rootProbes = [];
   const diagnostics = fixtureDiagnostics();
   const api = await startFakeApi((req, res) => {
     diagnostics.arrival(req, res);
-    // Observed local Go probes are not CLI pages. Keep this exclusion opt-in,
-    // unauthenticated, GET-only and exact-path; never exclude a mutation.
-    if (
-      isolateRootProbes &&
-      req.method === "GET" &&
-      req.url === "/" &&
-      req.headers["user-agent"] === "Go-http-client/1.1" &&
-      req.headers.authorization === undefined &&
-      req.headers["x-workspace-id"] === undefined
-    ) {
-      rootProbes.push({ method: req.method, url: req.url });
-      res.writeHead(404);
-      res.end();
-      return;
-    }
     requests.push({ method: req.method, url: req.url, headers: req.headers });
     const response = reply(requests.length, req);
     res.writeHead(response.status ?? 200, {
@@ -262,7 +243,7 @@ async function fixture(
         NODE_OPTIONS: `--import=${new URL("../network-sentinel.mjs", import.meta.url)}`,
         ...env,
       }).then(diagnostics.result);
-    await fn({ run, requests, rootProbes, dir, apiUrl: api.baseUrl });
+    await fn({ run, requests, rootProbes: api.rootProbes, dir, apiUrl: api.baseUrl });
   } catch (error) {
     diagnostics.attach(error, requests.length);
     throw error;
@@ -608,29 +589,26 @@ for (const status of [401, 403, 422, 429, 500]) {
 }
 
 test("account-list: root-probe isolation retains mutations and every CLI-like request", () =>
-  fixture(
-    async ({ requests, rootProbes, apiUrl }) => {
-      const retained = [
-        { method: "POST", path: "/", headers: { "user-agent": "Go-http-client/1.1" } },
-        { method: "GET", path: "/", headers: { "user-agent": "savia-cli/test" } },
-        { method: "GET", path: "/", headers: { "user-agent": "Go-http-client/1.1", authorization: `Bearer ${TOKEN}` } },
-        { method: "GET", path: "/", headers: { "user-agent": "Go-http-client/1.1", "x-workspace-id": WORKSPACE } },
-        { method: "GET", path: "/v1/accounts", headers: { "user-agent": "Go-http-client/1.1" } },
-      ];
-      for (const request of retained) {
-        const response = await fetch(`${apiUrl}${request.path}`, { method: request.method, headers: request.headers });
-        assert.equal(response.status, 200);
-        await response.text();
-      }
-      assert.deepEqual(
-        requests.map(({ method, url }) => ({ method, url })),
-        retained.map(({ method, path }) => ({ method, url: path })),
-      );
-      // Extra environmental GET probes may arrive, but none of these five requests are excluded.
-      assert.ok(rootProbes.every((probe) => probe.method === "GET" && probe.url === "/"));
-    },
-    { isolateRootProbes: true },
-  ));
+  fixture(async ({ requests, rootProbes, apiUrl }) => {
+    const retained = [
+      { method: "POST", path: "/", headers: { "user-agent": "Go-http-client/1.1" } },
+      { method: "GET", path: "/", headers: { "user-agent": "savia-cli/test" } },
+      { method: "GET", path: "/", headers: { "user-agent": "Go-http-client/1.1", authorization: `Bearer ${TOKEN}` } },
+      { method: "GET", path: "/", headers: { "user-agent": "Go-http-client/1.1", "x-workspace-id": WORKSPACE } },
+      { method: "GET", path: "/v1/accounts", headers: { "user-agent": "Go-http-client/1.1" } },
+    ];
+    for (const request of retained) {
+      const response = await fetch(`${apiUrl}${request.path}`, { method: request.method, headers: request.headers });
+      assert.equal(response.status, 200);
+      await response.text();
+    }
+    assert.deepEqual(
+      requests.map(({ method, url }) => ({ method, url })),
+      retained.map(({ method, path }) => ({ method, url: path })),
+    );
+    // Extra environmental GET probes may arrive, but none of these five requests are excluded.
+    assert.ok(rootProbes.every((probe) => probe.method === "GET" && probe.path === "/"));
+  }));
 
 test("account-list: --all caps a non-converging API at 1000 account requests despite unrelated root probes", () =>
   fixture(
@@ -657,7 +635,6 @@ test("account-list: --all caps a non-converging API at 1000 account requests des
       for (let n = 1; n < urls.length; n++) assert.equal(urls[n].searchParams.get("cursor"), `cursor-${n}`);
     },
     {
-      isolateRootProbes: true,
       reply: (count) => ({ items: [], pageInfo: { hasNextPage: true, nextCursor: `cursor-${count}` } }),
     },
   ));
